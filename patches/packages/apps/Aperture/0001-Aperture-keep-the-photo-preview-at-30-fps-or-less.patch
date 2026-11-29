@@ -1,0 +1,80 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: glebn2 <40612835+glebn2@users.noreply.github.com>
+Date: Sun, 25 Oct 2026 12:00:00 +0300
+Subject: [PATCH] Aperture: keep the photo preview at 30 fps or less
+
+In photo mode Aperture cleared CONTROL_AE_TARGET_FPS_RANGE, the session got
+the HAL default 15-60 fps, and the Kyocera CamX HAL of BALMUDA Phone picked the
+binned 60 fps sensor mode (rear 2000x1500, front 1408x792): photos were
+upscaled from it. Outside video mode use the HAL range with the highest
+upper bound <= 30 fps (then the lowest lower bound), so the full sensor mode
+is used and low-light exposure is not capped at 33 ms. Video is unchanged.
+---
+ .../java/org/lineageos/aperture/CameraActivity.kt     | 11 +++++++++++
+ .../main/java/org/lineageos/aperture/models/Camera.kt | 10 ++++++++++
+ 2 files changed, 21 insertions(+)
+
+diff --git a/app/src/main/java/org/lineageos/aperture/CameraActivity.kt b/app/src/main/java/org/lineageos/aperture/CameraActivity.kt
+index edae6e0..98b6b4d 100644
+--- a/app/src/main/java/org/lineageos/aperture/CameraActivity.kt
++++ b/app/src/main/java/org/lineageos/aperture/CameraActivity.kt
+@@ -39,6 +39,7 @@ import androidx.activity.viewModels
+ import androidx.appcompat.app.AppCompatActivity
+ import androidx.camera.camera2.interop.CaptureRequestOptions
+ import androidx.camera.camera2.interop.ExperimentalCamera2Interop
++import android.hardware.camera2.CaptureRequest
+ import androidx.camera.core.AspectRatio
+ import androidx.camera.core.ExperimentalZeroShutterLag
+ import androidx.camera.core.ImageCapture
+@@ -92,6 +93,7 @@ import org.lineageos.aperture.ext.setEdgeMode
+ import org.lineageos.aperture.ext.setFrameRate
+ import org.lineageos.aperture.ext.setHotPixelMode
+ import org.lineageos.aperture.ext.setNoiseReductionMode
++import org.lineageos.aperture.ext.setOrClearCaptureRequestOption
+ import org.lineageos.aperture.ext.setPadding
+ import org.lineageos.aperture.ext.setShadingMode
+ import org.lineageos.aperture.ext.setVideoStabilizationMode
+@@ -1633,6 +1635,15 @@ open class CameraActivity : AppCompatActivity(R.layout.activity_camera) {
+                         else -> null
+                     }
+                 )
++                .apply {
++                    // BALMUDA Phone: full-size photo sensor mode, see Camera.photoFrameRateRange
++                    if (cameraConfiguration !is CameraConfiguration.Video) {
++                        setOrClearCaptureRequestOption(
++                            CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE,
++                            cameraConfiguration.camera.photoFrameRateRange,
++                        )
++                    }
++                }
+                 .setVideoStabilizationMode(
+                     when (cameraConfiguration) {
+                         is CameraConfiguration.Video -> when (
+diff --git a/app/src/main/java/org/lineageos/aperture/models/Camera.kt b/app/src/main/java/org/lineageos/aperture/models/Camera.kt
+index 0847e6f..b6a3ba0 100644
+--- a/app/src/main/java/org/lineageos/aperture/models/Camera.kt
++++ b/app/src/main/java/org/lineageos/aperture/models/Camera.kt
+@@ -8,6 +8,7 @@ package org.lineageos.aperture.models
+ import android.hardware.camera2.CameraCharacteristics
+ import android.hardware.camera2.CameraMetadata
+ import android.os.Build
++import android.util.Range
+ import androidx.annotation.OptIn
+ import androidx.camera.camera2.interop.Camera2CameraInfo
+ import androidx.camera.camera2.interop.ExperimentalCamera2Interop
+@@ -84,6 +85,15 @@ class Camera private constructor(
+         }
+     }
+ 
++    /**
++     * BALMUDA Phone: AE target FPS range for non-video modes, the HAL range with the highest
++     * upper bound <= 30 and then the lowest lower bound. Without it the session gets the HAL
++     * default (15:60) and the HAL picks a fast binned sensor mode for full-size photos.
++     */
++    val photoFrameRateRange: Range<Int>? = cameraInfo.supportedFrameRateRanges
++        .filter { it.upper <= 30 }
++        .maxWithOrNull(compareBy<Range<Int>>({ it.upper }, { -it.lower }))
++
+     private val supportedVideoFrameRates = cameraInfo.supportedFrameRateRanges.mapNotNull {
+         FrameRate.fromRange(it.toClosedRange())
+     }.toSet()

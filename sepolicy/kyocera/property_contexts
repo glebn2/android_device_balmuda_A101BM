@@ -1,0 +1,16 @@
+vendor.fps. u:object_r:vendor_fps_prop:s0
+vendor.kc.diag. u:object_r:vendor_kcdiag_prop:s0
+vendor.kc. u:object_r:vendor_kc_prop:s0
+vendor.persist.kc. u:object_r:vendor_kc_prop:s0
+vendor.kcfactory. u:object_r:vendor_kcfactory_prop:s0
+ro.vendor.akscd. u:object_r:vendor_akscd_prop:s0
+vendor.lkspad. u:object_r:vendor_lkspad_prop:s0
+vendor.charging_log u:object_r:vendor_charging_log_prop:s0
+vendor.charger_status u:object_r:vendor_charger_status_prop:s0
+vendor.fast_charging u:object_r:vendor_charger_status_prop:s0
+vendor.sys.backlight u:object_r:vendor_kc_backlight_prop:s0
+persist.vendor.batt_care. u:object_r:vendor_batt_care_prop:s0
+persist.vendor.auto_on. u:object_r:vendor_auto_on_prop:s0
+persist.vendor.offchg_led. u:object_r:vendor_offchg_led_prop:s0
+vendor.recovery. u:object_r:vendor_recovery_prop:s0
+vendor.kc.thermal. u:object_r:vendor_kcthermal_prop:s0

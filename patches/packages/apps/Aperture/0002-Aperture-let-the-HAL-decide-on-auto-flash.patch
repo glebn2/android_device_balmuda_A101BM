@@ -1,0 +1,129 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: glebn2 <40612835+glebn2@users.noreply.github.com>
+Date: Sun, 25 Oct 2026 12:00:00 +0300
+Subject: [PATCH] Aperture: let the HAL decide on auto flash
+
+The Kyocera CamX HAL never reports aeState FLASH_REQUIRED in preview; it
+decides about the flash only inside the AE precapture sequence. CameraX runs
+precapture for FLASH_MODE_AUTO only after FLASH_REQUIRED, so the flash never
+fired. Drive CameraX as FLASH_MODE_ON (precapture always runs) and override
+CONTROL_AE_MODE to ON_AUTO_FLASH through Camera2 interop, so the HAL decides
+like the stock camera does.
+---
+ .../org/lineageos/aperture/CameraActivity.kt  | 10 ++++++++++
+ .../aperture/ext/CameraController.kt          | 17 +++++++++++++++-
+ .../aperture/viewmodels/CameraViewModel.kt    | 20 +++++++++++++++++++
+ 3 files changed, 46 insertions(+), 1 deletion(-)
+
+diff --git a/app/src/main/java/org/lineageos/aperture/CameraActivity.kt b/app/src/main/java/org/lineageos/aperture/CameraActivity.kt
+index 98b6b4d..b643f44 100644
+--- a/app/src/main/java/org/lineageos/aperture/CameraActivity.kt
++++ b/app/src/main/java/org/lineageos/aperture/CameraActivity.kt
+@@ -82,6 +82,7 @@ import kotlinx.coroutines.flow.collectLatest
+ import kotlinx.coroutines.guava.await
+ import kotlinx.coroutines.launch
+ import kotlinx.coroutines.withContext
++import org.lineageos.aperture.ext.balmudaAeMode
+ import org.lineageos.aperture.ext.camera2CameraControl
+ import org.lineageos.aperture.ext.flashMode
+ import org.lineageos.aperture.ext.mapToRange
+@@ -1635,6 +1636,15 @@ open class CameraActivity : AppCompatActivity(R.layout.activity_camera) {
+                         else -> null
+                     }
+                 )
++                .apply {
++                    // BALMUDA Phone: auto flash, see FlashMode.balmudaAeMode
++                    if (FlashMode.AUTO in cameraConfiguration.camera.supportedFlashModes) {
++                        setOrClearCaptureRequestOption(
++                            CaptureRequest.CONTROL_AE_MODE,
++                            viewModel.flashMode.value.balmudaAeMode,
++                        )
++                    }
++                }
+                 .apply {
+                     // BALMUDA Phone: full-size photo sensor mode, see Camera.photoFrameRateRange
+                     if (cameraConfiguration !is CameraConfiguration.Video) {
+diff --git a/app/src/main/java/org/lineageos/aperture/ext/CameraController.kt b/app/src/main/java/org/lineageos/aperture/ext/CameraController.kt
+index 2a8cd05..8aef623 100644
+--- a/app/src/main/java/org/lineageos/aperture/ext/CameraController.kt
++++ b/app/src/main/java/org/lineageos/aperture/ext/CameraController.kt
+@@ -5,6 +5,7 @@
+ 
+ package org.lineageos.aperture.ext
+ 
++import android.hardware.camera2.CameraMetadata
+ import androidx.camera.camera2.interop.Camera2CameraControl
+ import androidx.camera.core.ImageCapture
+ import androidx.camera.core.TorchState
+@@ -27,13 +28,27 @@ var CameraController.flashMode: FlashMode
+ 
+         imageCaptureFlashMode = when (value) {
+             FlashMode.OFF -> ImageCapture.FLASH_MODE_OFF
+-            FlashMode.AUTO -> ImageCapture.FLASH_MODE_AUTO
++            // BALMUDA Phone: AE precapture must always run, see FlashMode.balmudaAeMode
++            FlashMode.AUTO -> ImageCapture.FLASH_MODE_ON
+             FlashMode.ON -> ImageCapture.FLASH_MODE_ON
+             FlashMode.TORCH -> ImageCapture.FLASH_MODE_OFF
+             FlashMode.SCREEN -> ImageCapture.FLASH_MODE_SCREEN
+         }
+     }
+ 
++/**
++ * BALMUDA Phone: CONTROL_AE_MODE override for this flash mode. The HAL decides about the auto flash
++ * only during AE precapture, so [FlashMode.AUTO] runs CameraX as FLASH_MODE_ON with ON_AUTO_FLASH.
++ * Null: leave the AE mode to CameraX (screen flash).
++ */
++val FlashMode.balmudaAeMode: Int?
++    get() = when (this) {
++        FlashMode.AUTO -> CameraMetadata.CONTROL_AE_MODE_ON_AUTO_FLASH
++        FlashMode.ON -> CameraMetadata.CONTROL_AE_MODE_ON_ALWAYS_FLASH
++        FlashMode.OFF, FlashMode.TORCH -> CameraMetadata.CONTROL_AE_MODE_ON
++        FlashMode.SCREEN -> null
++    }
++
+ val CameraController.camera2CameraControl: Camera2CameraControl?
+     @androidx.camera.camera2.interop.ExperimentalCamera2Interop
+     get() = cameraControl?.let { Camera2CameraControl.from(it) }
+diff --git a/app/src/main/java/org/lineageos/aperture/viewmodels/CameraViewModel.kt b/app/src/main/java/org/lineageos/aperture/viewmodels/CameraViewModel.kt
+index 9a59c3c..0ad5f7e 100644
+--- a/app/src/main/java/org/lineageos/aperture/viewmodels/CameraViewModel.kt
++++ b/app/src/main/java/org/lineageos/aperture/viewmodels/CameraViewModel.kt
+@@ -61,6 +61,8 @@ import kotlinx.coroutines.sync.Mutex
+ import org.lineageos.aperture.ext.applicationContext
+ import org.lineageos.aperture.ext.broadcastReceiverFlow
+ import org.lineageos.aperture.ext.flashMode
++import org.lineageos.aperture.ext.balmudaAeMode
++import org.lineageos.aperture.ext.camera2CameraControl
+ import org.lineageos.aperture.ext.locationFlow
+ import org.lineageos.aperture.ext.mapToRange
+ import org.lineageos.aperture.ext.next
+@@ -922,11 +924,29 @@ class CameraViewModel(application: Application) : ApertureViewModel(application)
+             initialValue = listOf(),
+         )
+ 
++    /**
++     * BALMUDA Phone: CONTROL_AE_MODE override for the flash mode, see FlashMode.balmudaAeMode.
++     */
++    @androidx.annotation.OptIn(androidx.camera.camera2.interop.ExperimentalCamera2Interop::class)
++    private fun applyBalmudaAeMode(flashMode: FlashMode) {
++        // Cameras without a flash unit (front, screen flash) keep the CameraX AE mode
++        if (cameraController.cameraInfo?.hasFlashUnit() != true) return
++        val aeMode = flashMode.balmudaAeMode ?: return
++        cameraController.camera2CameraControl?.addCaptureRequestOptions(
++            androidx.camera.camera2.interop.CaptureRequestOptions.Builder()
++                .setCaptureRequestOption(
++                    android.hardware.camera2.CaptureRequest.CONTROL_AE_MODE, aeMode
++                )
++                .build()
++        )
++    }
++
+     init {
+         viewModelScope.launch {
+             launch {
+                 flashMode.collectLatest { flashMode ->
+                     cameraController.flashMode = flashMode
++                    applyBalmudaAeMode(flashMode)
+                 }
+             }
+ 

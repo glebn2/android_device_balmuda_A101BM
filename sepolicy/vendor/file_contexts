@@ -1,0 +1,12 @@
+# BALMUDA A101BM: additions to device/qcom/sepolicy_vndr. Kyocera labels ported from stock: ../kyocera.
+
+# NXP NFC controller and eSE (same labels as stock 1.280)
+/dev/pn553(_2)?     u:object_r:nfc_device:s0
+/dev/p73(_2)?       u:object_r:secure_element_device:s0
+
+# Kyocera partitions checked by fsck at mount time (fstab)
+# dseks has no stock block label; logwork uses the ported stock logwork_block_device (initwork writes it)
+/dev/block/(platform/soc/1d84000\.ufshc|bootdevice)/by-name/dseks     u:object_r:dseks_block_device:s0
+/dev/block/platform/soc/1d84000\.ufshc/by-name/logwork                u:object_r:logwork_block_device:s0
+# sysprop (mounted at /mnt/vendor/pstore, fsck at mount)
+/dev/block/(platform/soc/1d84000\.ufshc|bootdevice)/by-name/sysprop   u:object_r:kc_sysprop_block_device:s0

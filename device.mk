@@ -151,7 +151,8 @@ PRODUCT_COPY_FILES += \
 
 # Init
 PRODUCT_COPY_FILES += \
-    $(LOCAL_PATH)/init/init.a101bm.rc:$(TARGET_COPY_OUT_VENDOR)/etc/init/init.a101bm.rc
+    $(LOCAL_PATH)/init/init.a101bm.rc:$(TARGET_COPY_OUT_VENDOR)/etc/init/init.a101bm.rc \
+    $(LOCAL_PATH)/init/init.lito.nfc.rc:$(TARGET_COPY_OUT_VENDOR)/etc/init/init.lito.nfc.rc
 
 # Stock rc files: USB without the UDC rebind loop, init.qcom.rc without the HIDL wpa_supplicant service
 PRODUCT_COPY_FILES += \
@@ -192,6 +193,17 @@ PRODUCT_OTA_ENFORCE_VINTF_KERNEL_REQUIREMENTS := false
 # Lineage Health
 PRODUCT_PACKAGES += \
     vendor.lineage.health-service.default
+
+# Charging control holds the charge through CHG_DISABLE (OEM_BATT_CHG_EN_VOTER); the input stays online.
+# Without this path the HAL fell back to battery/input_suspend (USB ICL 0): the phone ran on battery.
+# The node is system:system vendor_sysfs_battery_supply, no init or SELinux changes needed.
+$(call soong_config_set,lineage_health,charging_control_charging_path,/sys/class/power_supply/battery/oem_batt_chg_enabled)
+$(call soong_config_set,lineage_health,charging_control_charging_enabled,1)
+$(call soong_config_set,lineage_health,charging_control_charging_disabled,0)
+$(call soong_config_set_bool,lineage_health,charging_control_supports_toggle,true)
+$(call soong_config_set_bool,lineage_health,charging_control_supports_bypass,true)
+$(call soong_config_set_bool,lineage_health,charging_control_supports_deadline,false)
+$(call soong_config_set_bool,lineage_health,charging_control_supports_limit,false)
 
 # Memory
 PRODUCT_ENABLE_UFFD_GC := true
@@ -345,3 +357,12 @@ PRODUCT_COPY_FILES += \
 
 # Proprietary blobs
 $(call inherit-product, vendor/balmuda/A101BM/A101BM-vendor.mk)
+
+# Turnip Vulkan (Mesa, Adreno 620/KGSL) as an updatable driver, enabled per app
+# (Developer options > Graphics Driver Preferences). Framework support: patches/frameworks/base, frameworks/native, Settings.
+BALMUDA_ENABLE_TURNIP ?= true
+ifeq ($(BALMUDA_ENABLE_TURNIP),true)
+$(call soong_config_set_bool,balmuda_turnip,enabled,true)
+PRODUCT_PACKAGES += A101BMTurnipDriver
+PRODUCT_SYSTEM_EXT_PROPERTIES += ro.gfx.driver.0=org.lineageos.turnip.a101bm
+endif

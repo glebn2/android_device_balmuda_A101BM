@@ -10,9 +10,6 @@ vendor/app/CneApp/oat/arm64/CneApp.vdex
 vendor/app/IWlanService/IWlanService.apk
 vendor/app/IWlanService/oat/arm64/IWlanService.odex
 vendor/app/IWlanService/oat/arm64/IWlanService.vdex
-vendor/app/KErrService/KErrService.apk
-vendor/app/KErrService/oat/arm64/KErrService.odex
-vendor/app/KErrService/oat/arm64/KErrService.vdex
 vendor/app/TimeService/TimeService.apk
 vendor/app/TimeService/oat/arm64/TimeService.odex
 vendor/app/TimeService/oat/arm64/TimeService.vdex
@@ -124,7 +121,6 @@ vendor/bin/init.qti.chg_policy.sh
 vendor/bin/init.qti.dcvs.sh
 vendor/bin/init.qti.early_init.sh
 vendor/bin/init.qti.qcv.sh
-vendor/bin/initwork
 vendor/bin/ipacm-diag
 vendor/bin/irsc_util
 vendor/bin/kc_cpufreq_diag
@@ -138,10 +134,7 @@ vendor/bin/kclight_test
 vendor/bin/kcpftest_diag
 vendor/bin/kcrecovery
 vendor/bin/kctouch_test
-vendor/bin/kdiag_common
 vendor/bin/kdispdiag
-vendor/bin/kdmd
-vendor/bin/kerrd
 vendor/bin/key_diag
 vendor/bin/kflc_gpio
 vendor/bin/kflcdiag
@@ -277,7 +270,6 @@ vendor/etc/audio_platform_info.xml
 vendor/etc/audio_platform_info_intcodec.xml
 vendor/etc/audio_platform_info_lagoon_qrd.xml
 vendor/etc/audio_platform_info_qrd.xml
-# vendor/etc/audio_policy_configuration.xml — from the device tree (configs/audio): software A2DP
 vendor/etc/bluetooth_qti_audio_policy_configuration.xml
 vendor/etc/bluetooth_qti_hearing_aid_audio_policy_configuration.xml
 vendor/etc/cacert_location.pem
@@ -363,21 +355,17 @@ vendor/etc/init/init.kc.leds.rc
 vendor/etc/init/init.kc.nfc.rc
 vendor/etc/init/init.kc.touch.rc
 vendor/etc/init/init.kc.vibrator.rc
-vendor/etc/init/init.kdmc.rc
-vendor/etc/init/init.lito.nfc.rc
 vendor/etc/init/init.lito.se.rc
 vendor/etc/init/init.qdmastats.rc
 vendor/etc/init/init.qti.fm.rc
 vendor/etc/init/init.qti.qcv.rc
 vendor/etc/init/init.time_daemon.rc
 vendor/etc/init/init_thermal-engine.rc
-vendor/etc/init/initwork.rc
 vendor/etc/init/ipa_fws.rc
 vendor/etc/init/ipacm-diag.rc
 vendor/etc/init/kc_thermal_dynamic_adj.rc
 vendor/etc/init/kcjlog.rc
 vendor/etc/init/kcrecovery.rc
-vendor/etc/init/kerrd.rc
 vendor/etc/init/lcdmonitord.rc
 vendor/etc/init/lkspad.rc
 vendor/etc/init/logwork.rc

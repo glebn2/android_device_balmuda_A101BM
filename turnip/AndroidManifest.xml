@@ -1,0 +1,15 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="org.lineageos.turnip.a101bm"
+    android:versionCode="1"
+    android:versionName="26.1.0-a101bm.1">
+    <uses-sdk android:minSdkVersion="34" android:targetSdkVersion="34" />
+    <application
+        android:allowBackup="false"
+        android:extractNativeLibs="false"
+        android:forceQueryable="true"
+        android:hasCode="false"
+        android:label="Turnip Vulkan driver">
+        <meta-data android:name="com.android.graphics.driver.build_time"
+            android:value="L0" />
+    </application>
+</manifest>

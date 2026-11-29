@@ -99,8 +99,8 @@
                 "1"
             ],
             "Comments": [
-                "0 => 625000000",
-                "1 => 500000000"
+                "0 => 540000000",
+                "1 => 400000000"
             ],
             "DefaultIndex": 0,
             "ResetOnInit": true
@@ -111,14 +111,21 @@
             "Values": [
                 "0",
                 "1",
-                "2",
-                "3"
+                "2"
             ],
             "Comments": [
-                "0 => 625000000",
-                "1 => 500000000",
-                "2 => 400000000",
-                "3 => 275000000"
+                "0 => 540000000",
+                "1 => 400000000",
+                "2 => 275000000"
+            ],
+            "ResetOnInit": true
+        },
+        {
+            "Name": "GPUBWMinFreq",
+            "Path": "/sys/class/devfreq/soc:qcom,gpubw/min_freq",
+            "Values": [
+                "7980",
+                "0"
             ],
             "ResetOnInit": true
         },
@@ -522,15 +529,9 @@
         },
         {
             "PowerHint": "EXPENSIVE_RENDERING",
-            "Node": "GPUMinFreq",
+            "Node": "GPUBWMinFreq",
             "Duration": 0,
-            "Value": "1"
-        },
-        {
-            "PowerHint": "EXPENSIVE_RENDERING",
-            "Node": "GPUMaxFreq",
-            "Duration": 0,
-            "Value": "0"
+            "Value": "7980"
         },
         {
             "PowerHint": "ML_ACC",

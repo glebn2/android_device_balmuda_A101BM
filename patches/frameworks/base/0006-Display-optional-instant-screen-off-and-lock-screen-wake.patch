@@ -1,0 +1,370 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: glebn2 <40612835+glebn2@users.noreply.github.com>
+Date: Sun, 25 Oct 2026 12:00:00 +0300
+Subject: [PATCH] Display: optional instant screen off and lock screen wake
+
+Two switches in Display settings, both off by default: turn the screen off
+without the fade-out, and show the lock screen on wake without the reveal
+animation and scrim fades.
+---
+ core/java/android/provider/Settings.java      | 12 +++
+ .../validators/SecureSettingsValidators.java  |  2 +
+ .../android/provider/SettingsBackupTest.java  |  2 +
+ .../repository/LightRevealScrimRepository.kt  |  9 ++
+ .../domain/interactor/BalmudaInstantWake.kt   | 84 +++++++++++++++++++
+ .../FromDozingTransitionInteractor.kt         |  7 +-
+ .../interactor/LightRevealScrimInteractor.kt  |  9 +-
+ .../statusbar/phone/ScrimController.java      | 18 +++-
+ .../display/DisplayPowerController.java       | 25 +++++-
+ 9 files changed, 160 insertions(+), 8 deletions(-)
+ create mode 100644 packages/SystemUI/src/com/android/systemui/keyguard/domain/interactor/BalmudaInstantWake.kt
+
+diff --git a/core/java/android/provider/Settings.java b/core/java/android/provider/Settings.java
+index 090c41d..ac58007 100644
+--- a/core/java/android/provider/Settings.java
++++ b/core/java/android/provider/Settings.java
+@@ -10873,6 +10873,12 @@ public final class Settings {
+         @Readable
+         public static final String DOZE_ENABLED = "doze_enabled";
+ 
++        /**
++         * BALMUDA Phone: opt in to a shorter display transition.
++         * @hide
++         */
++        public static final String BALMUDA_INSTANT_SCREEN_OFF = "balmuda_instant_screen_off";
++
+         /**
+          * Indicates whether doze should be always on.
+          * <p>
+@@ -10884,6 +10890,12 @@ public final class Settings {
+         @Readable
+         public static final String DOZE_ALWAYS_ON = "doze_always_on";
+ 
++        /**
++         * BALMUDA Phone: opt in to a shorter display transition.
++         * @hide
++         */
++        public static final String BALMUDA_INSTANT_LOCKSCREEN_WAKE = "balmuda_instant_lockscreen_wake";
++
+         /**
+          * Indicates whether ambient wallpaper is visible with AOD.
+          * <p>
+diff --git a/packages/SettingsProvider/src/android/provider/settings/validators/SecureSettingsValidators.java b/packages/SettingsProvider/src/android/provider/settings/validators/SecureSettingsValidators.java
+index e31847d..e2dffdf 100644
+--- a/packages/SettingsProvider/src/android/provider/settings/validators/SecureSettingsValidators.java
++++ b/packages/SettingsProvider/src/android/provider/settings/validators/SecureSettingsValidators.java
+@@ -200,7 +200,9 @@ public class SecureSettingsValidators {
+         VALIDATORS.put(Secure.LOCKSCREEN_USE_DOUBLE_LINE_CLOCK, BOOLEAN_VALIDATOR);
+         VALIDATORS.put(Secure.STATUS_BAR_SHOW_VIBRATE_ICON, BOOLEAN_VALIDATOR);
+         VALIDATORS.put(Secure.DOZE_ENABLED, BOOLEAN_VALIDATOR);
++        VALIDATORS.put(Secure.BALMUDA_INSTANT_SCREEN_OFF, BOOLEAN_VALIDATOR);
+         VALIDATORS.put(Secure.DOZE_ALWAYS_ON, BOOLEAN_VALIDATOR);
++        VALIDATORS.put(Secure.BALMUDA_INSTANT_LOCKSCREEN_WAKE, BOOLEAN_VALIDATOR);
+         VALIDATORS.put(Secure.DOZE_ALWAYS_ON_INACTIVITY_DETECTION, BOOLEAN_VALIDATOR);
+         VALIDATORS.put(Secure.DOZE_ALWAYS_ON_WALLPAPER_ENABLED, BOOLEAN_VALIDATOR);
+         VALIDATORS.put(Secure.DOZE_PICK_UP_GESTURE, BOOLEAN_VALIDATOR);
+diff --git a/packages/SettingsProvider/test/src/android/provider/SettingsBackupTest.java b/packages/SettingsProvider/test/src/android/provider/SettingsBackupTest.java
+index ae8d064..d1bceb7 100644
+--- a/packages/SettingsProvider/test/src/android/provider/SettingsBackupTest.java
++++ b/packages/SettingsProvider/test/src/android/provider/SettingsBackupTest.java
+@@ -648,7 +648,9 @@ public class SettingsBackupTest {
+                  Settings.Secure.ALLOWED_GEOLOCATION_ORIGINS,
+                  Settings.Secure.ALWAYS_ON_VPN_APP,
+                  Settings.Secure.ALWAYS_ON_VPN_LOCKDOWN,
++                 Settings.Secure.BALMUDA_INSTANT_SCREEN_OFF,
+                  Settings.Secure.ALWAYS_ON_VPN_LOCKDOWN_WHITELIST,
++                 Settings.Secure.BALMUDA_INSTANT_LOCKSCREEN_WAKE,
+                  Settings.Secure.ANDROID_ID,
+                  Settings.Secure.ANR_SHOW_BACKGROUND,
+                  Settings.Secure.ASSISTANT,
+diff --git a/packages/SystemUI/src/com/android/systemui/keyguard/data/repository/LightRevealScrimRepository.kt b/packages/SystemUI/src/com/android/systemui/keyguard/data/repository/LightRevealScrimRepository.kt
+index e0dc68c..65a5222 100644
+--- a/packages/SystemUI/src/com/android/systemui/keyguard/data/repository/LightRevealScrimRepository.kt
++++ b/packages/SystemUI/src/com/android/systemui/keyguard/data/repository/LightRevealScrimRepository.kt
+@@ -184,6 +184,15 @@ constructor(
+     private var willBeOrIsRevealed: Boolean? = null
+ 
+     override fun startRevealAmountAnimator(reveal: Boolean, duration: Long) {
++        // BALMUDA Phone: finish at the revealed endpoint even during a reversal.
++        if (reveal && duration == 0L) {
++            willBeOrIsRevealed = true
++            revealAmountAnimator.cancel()
++            revealAmountAnimator.duration = 0L
++            revealAmountAnimator.start()
++            revealAmountAnimator.end()
++            return
++        }
+         if (reveal == willBeOrIsRevealed) return
+         willBeOrIsRevealed = reveal
+         revealAmountAnimator.duration = duration
+diff --git a/packages/SystemUI/src/com/android/systemui/keyguard/domain/interactor/BalmudaInstantWake.kt b/packages/SystemUI/src/com/android/systemui/keyguard/domain/interactor/BalmudaInstantWake.kt
+new file mode 100644
+index 0000000..7750981
+--- /dev/null
++++ b/packages/SystemUI/src/com/android/systemui/keyguard/domain/interactor/BalmudaInstantWake.kt
+@@ -0,0 +1,84 @@
++/*
++ * SPDX-License-Identifier: Apache-2.0
++ */
++package com.android.systemui.keyguard.domain.interactor
++
++import android.os.UserHandle
++import android.provider.Settings
++import com.android.systemui.dagger.SysUISingleton
++import com.android.systemui.dagger.qualifiers.Application
++import com.android.systemui.dagger.qualifiers.Background
++import com.android.systemui.keyguard.shared.model.BiometricUnlockMode
++import com.android.systemui.keyguard.shared.model.DozeStateModel
++import com.android.systemui.power.domain.interactor.PowerInteractor
++import com.android.systemui.power.shared.model.WakeSleepReason
++import com.android.systemui.settings.UserTracker
++import com.android.systemui.user.data.repository.UserRepository
++import com.android.systemui.util.settings.SecureSettings
++import com.android.systemui.util.settings.SettingsProxyExt.observerFlow
++import dagger.Lazy
++import javax.inject.Inject
++import kotlinx.coroutines.CoroutineDispatcher
++import kotlinx.coroutines.CoroutineScope
++import kotlinx.coroutines.flow.SharingStarted
++import kotlinx.coroutines.flow.combine
++import kotlinx.coroutines.flow.distinctUntilChanged
++import kotlinx.coroutines.flow.flowOn
++import kotlinx.coroutines.flow.map
++import kotlinx.coroutines.flow.onStart
++import kotlinx.coroutines.flow.stateIn
++
++/** BALMUDA Phone: only shorten ordinary wakes to an unobscured lock screen. */
++@SysUISingleton
++class BalmudaInstantWake @Inject constructor(
++    @Application scope: CoroutineScope,
++    @Background backgroundDispatcher: CoroutineDispatcher,
++    secureSettings: SecureSettings,
++    userRepository: UserRepository,
++    private val userTracker: UserTracker,
++    private val powerInteractor: Lazy<PowerInteractor>,
++    private val keyguardInteractor: Lazy<KeyguardInteractor>,
++    private val occlusionInteractor: Lazy<KeyguardOcclusionInteractor>,
++) {
++    private val enabledUser =
++        combine(
++            userRepository.selectedUserInfo.map { it.id }.distinctUntilChanged(),
++            secureSettings
++                .observerFlow(UserHandle.USER_ALL, Settings.Secure.BALMUDA_INSTANT_LOCKSCREEN_WAKE)
++                .onStart { emit(Unit) },
++        ) { id, _ ->
++            val enabled = secureSettings.getIntForUser(
++                Settings.Secure.BALMUDA_INSTANT_LOCKSCREEN_WAKE, 0, id
++            ) == 1
++            if (enabled) id else UserHandle.USER_NULL
++        }.flowOn(backgroundDispatcher).stateIn(scope, SharingStarted.Eagerly, UserHandle.USER_NULL)
++
++    fun shouldSnap(): Boolean {
++        val userId = userTracker.userId
++        if (userTracker.isUserSwitching || enabledUser.value != userId) return false
++
++        val wake = powerInteractor.get().detailedWakefulness.value
++        if (!wake.isAwake() || wake.powerButtonLaunchGestureTriggered) return false
++        // BALMUDA Phone: the ILITEK double-tap handler reports GESTURE.
++        when (wake.lastWakeReason) {
++            WakeSleepReason.POWER_BUTTON, WakeSleepReason.TAP, WakeSleepReason.GESTURE -> Unit
++            else -> return false
++        }
++
++        val keyguard = keyguardInteractor.get()
++        if (keyguard.isAodAvailable.value ||
++            keyguard.biometricUnlockState.value.mode != BiometricUnlockMode.NONE ||
++            keyguard.primaryBouncerShowing.value || keyguard.alternateBouncerShowing.value ||
++            keyguard.isKeyguardOccluded.value ||
++            occlusionInteractor.get().showWhenLockedActivityInfo.value.isOnTop
++        ) return false
++
++        val doze = keyguard.dozeTransitionModel.value
++        val asleepState = if (doze.to == DozeStateModel.FINISH) doze.from else doze.to
++        return when (asleepState) {
++            DozeStateModel.UNINITIALIZED, DozeStateModel.DOZE, DozeStateModel.DOZE_SUSPEND_TRIGGERS ->
++                true
++            else -> false
++        }
++    }
++}
+diff --git a/packages/SystemUI/src/com/android/systemui/keyguard/domain/interactor/FromDozingTransitionInteractor.kt b/packages/SystemUI/src/com/android/systemui/keyguard/domain/interactor/FromDozingTransitionInteractor.kt
+index 9cab73e..b9f631f 100644
+--- a/packages/SystemUI/src/com/android/systemui/keyguard/domain/interactor/FromDozingTransitionInteractor.kt
++++ b/packages/SystemUI/src/com/android/systemui/keyguard/domain/interactor/FromDozingTransitionInteractor.kt
+@@ -74,6 +74,9 @@ constructor(
+         keyguardInteractor = keyguardInteractor,
+     ) {
+ 
++    @field:Inject @JvmField
++    var balmudaInstantWake: BalmudaInstantWake? = null
++
+     override fun start() {
+         listenForDozingToAny()
+         listenForDozingToDreaming()
+@@ -289,7 +292,9 @@ constructor(
+                     KeyguardState.DREAMING -> TO_DREAMING_DURATION
+                     KeyguardState.GONE -> TO_GONE_DURATION
+                     KeyguardState.GLANCEABLE_HUB -> TO_GLANCEABLE_HUB_DURATION
+-                    KeyguardState.LOCKSCREEN -> TO_LOCKSCREEN_DURATION
++                    KeyguardState.LOCKSCREEN ->
++                        if (balmudaInstantWake?.shouldSnap() == true) 0.milliseconds
++                        else TO_LOCKSCREEN_DURATION
+                     KeyguardState.OCCLUDED -> TO_OCCLUDED_DURATION
+                     KeyguardState.PRIMARY_BOUNCER -> TO_PRIMARY_BOUNCER_DURATION
+                     else -> DEFAULT_DURATION
+diff --git a/packages/SystemUI/src/com/android/systemui/keyguard/domain/interactor/LightRevealScrimInteractor.kt b/packages/SystemUI/src/com/android/systemui/keyguard/domain/interactor/LightRevealScrimInteractor.kt
+index 1e70d0b..92bf573 100644
+--- a/packages/SystemUI/src/com/android/systemui/keyguard/domain/interactor/LightRevealScrimInteractor.kt
++++ b/packages/SystemUI/src/com/android/systemui/keyguard/domain/interactor/LightRevealScrimInteractor.kt
+@@ -59,6 +59,9 @@ constructor(
+ ) {
+     private val minModeManager = minModeManagerOptional.orElse(null)
+ 
++    @field:Inject @JvmField
++    var balmudaInstantWake: BalmudaInstantWake? = null
++
+     init {
+         listenForStartedKeyguardTransitionStep()
+     }
+@@ -68,7 +71,11 @@ constructor(
+             transitionInteractor.startedKeyguardTransitionStep.collect {
+                 scrimLogger.d(TAG, "listenForStartedKeyguardTransitionStep", it)
+                 val animationDuration =
+-                    if (it.to == KeyguardState.AOD && isLastSleepDueToFold) {
++                    if (it.from == KeyguardState.DOZING && it.to == KeyguardState.LOCKSCREEN &&
++                        balmudaInstantWake?.shouldSnap() == true
++                    ) {
++                        0L
++                    } else if (it.to == KeyguardState.AOD && isLastSleepDueToFold) {
+                         // Do not animate the scrim when folding as we want to cover the screen
+                         // with the scrim immediately while displays are switching.
+                         // This is needed to play the fold to AOD animation which starts with
+diff --git a/packages/SystemUI/src/com/android/systemui/statusbar/phone/ScrimController.java b/packages/SystemUI/src/com/android/systemui/statusbar/phone/ScrimController.java
+index 433bccf..06b0767 100644
+--- a/packages/SystemUI/src/com/android/systemui/statusbar/phone/ScrimController.java
++++ b/packages/SystemUI/src/com/android/systemui/statusbar/phone/ScrimController.java
+@@ -64,6 +64,7 @@ import com.android.systemui.dagger.SysUISingleton;
+ import com.android.systemui.dagger.qualifiers.Main;
+ import com.android.systemui.dock.DockManager;
+ import com.android.systemui.keyguard.KeyguardUnlockAnimationController;
++import com.android.systemui.keyguard.domain.interactor.BalmudaInstantWake;
+ import com.android.systemui.keyguard.domain.interactor.KeyguardInteractor;
+ import com.android.systemui.keyguard.domain.interactor.KeyguardTransitionInteractor;
+ import com.android.systemui.keyguard.shared.model.Edge;
+@@ -262,6 +263,8 @@ public class ScrimController implements ViewTreeObserver.OnPreDrawListener, Dump
+     private boolean mDarkenWhileDragging;
+     private boolean mExpansionAffectsAlpha = true;
+     private boolean mAnimateChange;
++    @Inject BalmudaInstantWake mBalmudaInstantWake;
++    private boolean mSnapWakeScrimColors;
+     private boolean mUpdatePending;
+     private long mAnimationDuration = -1;
+     private long mAnimationDelay;
+@@ -665,7 +668,12 @@ public class ScrimController implements ViewTreeObserver.OnPreDrawListener, Dump
+         mScreenBlankingCallbackCalled = false;
+         mAnimationDelay = 0;
+         mBlankScreen = state.getBlanksScreen();
+-        mAnimateChange = state.getAnimateChange();
++        // BALMUDA Phone: apply the normal KEYGUARD endpoints without a wake fade.
++        mSnapWakeScrimColors = state == ScrimState.KEYGUARD
++                && (oldState == ScrimState.AOD || oldState == ScrimState.OFF)
++                && !mBlankScreen && !mKeyguardStateController.isKeyguardGoingAway()
++                && mBalmudaInstantWake != null && mBalmudaInstantWake.shouldSnap();
++        mAnimateChange = state.getAnimateChange() && !mSnapWakeScrimColors;
+         mAnimationDuration = state.getAnimationDuration();
+ 
+         if (mState == ScrimState.GLANCEABLE_HUB_OVER_DREAM) {
+@@ -1303,10 +1311,12 @@ public class ScrimController implements ViewTreeObserver.OnPreDrawListener, Dump
+         if (mNeedsDrawableColorUpdate) {
+             mNeedsDrawableColorUpdate = false;
+             // Only animate scrim color if the scrim view is actually visible
+-            boolean animateScrimInFront = mScrimInFront.getViewAlpha() != 0 && !mBlankScreen;
+-            boolean animateBehindScrim = mScrimBehind.getViewAlpha() != 0 && !mBlankScreen;
++            boolean animateColors = !mBlankScreen && !mSnapWakeScrimColors;
++            mSnapWakeScrimColors = false;
++            boolean animateScrimInFront = mScrimInFront.getViewAlpha() != 0 && animateColors;
++            boolean animateBehindScrim = mScrimBehind.getViewAlpha() != 0 && animateColors;
+             boolean animateScrimNotifications = mNotificationsScrim.getViewAlpha() != 0
+-                    && !mBlankScreen;
++                    && animateColors;
+ 
+             mScrimInFront.setColors(mColors, animateScrimInFront);
+             mScrimBehind.setColors(mColors, animateBehindScrim);
+diff --git a/services/core/java/com/android/server/display/DisplayPowerController.java b/services/core/java/com/android/server/display/DisplayPowerController.java
+index f839a31..c7a4fe3 100644
+--- a/services/core/java/com/android/server/display/DisplayPowerController.java
++++ b/services/core/java/com/android/server/display/DisplayPowerController.java
+@@ -251,6 +251,9 @@ final class DisplayPowerController implements AutomaticBrightnessController.Call
+ 
+     // Tracker for brightness settings changes.
+     private final SettingsObserver mSettingsObserver;
++    // BALMUDA Phone: handler-owned preference for the default display.
++    private int mInstantScreenOffUserId = UserHandle.USER_CURRENT;
++    private boolean mInstantScreenOff;
+ 
+     // Tracker for charging state changes
+     @VisibleForTesting
+@@ -706,6 +709,8 @@ final class DisplayPowerController implements AutomaticBrightnessController.Call
+     }
+ 
+     private void handleOnSwitchUser(@UserIdInt int newUserId, int userSerial, float newBrightness) {
++        mInstantScreenOffUserId = newUserId;
++        updateInstantScreenOff();
+         Slog.i(mTag, "Switching user newUserId=" + newUserId + " userSerial=" + userSerial
+                 + " newBrightness=" + newBrightness);
+ 
+@@ -1027,6 +1032,12 @@ final class DisplayPowerController implements AutomaticBrightnessController.Call
+         mContext.getContentResolver().registerContentObserver(
+                 LineageSettings.System.getUriFor(LineageSettings.System.AUTO_BRIGHTNESS_ONE_SHOT),
+                 false /*notifyForDescendants*/, mSettingsObserver, UserHandle.USER_ALL);
++        if (mDisplayId == Display.DEFAULT_DISPLAY) {
++            mContext.getContentResolver().registerContentObserver(
++                    Settings.Secure.getUriFor(Settings.Secure.BALMUDA_INSTANT_SCREEN_OFF),
++                    false /*notifyForDescendants*/, mSettingsObserver, UserHandle.USER_ALL);
++            updateInstantScreenOff();
++        }
+         handleBrightnessModeChange();
+     }
+ 
+@@ -1368,7 +1379,7 @@ final class DisplayPowerController implements AutomaticBrightnessController.Call
+         // actual state instead of the desired one.
+         animateScreenStateChange(
+                 state, displayState.reason(),
+-                mDisplayStateController.shouldPerformScreenOffTransition());
++                mDisplayStateController.shouldPerformScreenOffTransition() && !mInstantScreenOff);
+         state = mPowerState.getScreenState();
+ 
+         // Disable button and keyboard lights when screen off or dozing
+@@ -2594,6 +2605,7 @@ final class DisplayPowerController implements AutomaticBrightnessController.Call
+         pw.println("  mSkipScreenOnBrightnessRamp=" + mSkipScreenOnBrightnessRamp);
+         pw.println("  mColorFadeFadesConfig=" + mColorFadeFadesConfig);
+         pw.println("  mColorFadeEnabled=" + mColorFadeEnabled);
++        pw.println("  mInstantScreenOff=" + mInstantScreenOff);
+         pw.println("  mIsDisplayInternal=" + mIsDisplayInternal);
+         synchronized (mCachedBrightnessInfo) {
+             pw.println("  mCachedBrightnessInfo.brightness="
+@@ -3023,6 +3035,13 @@ final class DisplayPowerController implements AutomaticBrightnessController.Call
+     }
+ 
+ 
++    private void updateInstantScreenOff() {
++        mInstantScreenOff = mDisplayId == Display.DEFAULT_DISPLAY
++                && Settings.Secure.getIntForUser(mContext.getContentResolver(),
++                        Settings.Secure.BALMUDA_INSTANT_SCREEN_OFF, 0,
++                        mInstantScreenOffUserId) == 1;
++    }
++
+     private final class SettingsObserver extends ContentObserver {
+         SettingsObserver(Handler handler) {
+             super(handler);
+@@ -3030,7 +3049,9 @@ final class DisplayPowerController implements AutomaticBrightnessController.Call
+ 
+         @Override
+         public void onChange(boolean selfChange, Uri uri) {
+-            if (uri.equals(Settings.System.getUriFor(Settings.System.SCREEN_BRIGHTNESS_MODE))) {
++            if (Settings.Secure.getUriFor(Settings.Secure.BALMUDA_INSTANT_SCREEN_OFF).equals(uri)) {
++                updateInstantScreenOff();
++            } else if (uri.equals(Settings.System.getUriFor(Settings.System.SCREEN_BRIGHTNESS_MODE))) {
+                 mHandler.postAtTime(() -> {
+                     handleBrightnessModeChange();
+                     updatePowerState();

@@ -1,0 +1,11 @@
+# A101BM: gentle charging. Settings and BalmudaParts (both system_app) write one QG node,
+# the stock Battery Care voter. A vendor property is not an option: platform neverallow forbids
+# coredomain from setting vendor properties. chg_dnand and the OEM PowerSupply HAL keep reading it.
+type vendor_sysfs_balmuda_batt_care, fs_type, sysfs_type;
+allow system_app vendor_sysfs_battery_supply:dir search;
+allow system_app vendor_sysfs_balmuda_batt_care:file rw_file_perms;
+allow chg_dnand vendor_sysfs_balmuda_batt_care:file { getattr open read };
+allow hal_powersupply_default vendor_sysfs_balmuda_batt_care:file { getattr open read write };
+# The stock init.qcom shell chowns the power_supply nodes to system:system at boot. With the leaf relabelled,
+# RC1 under enforcing denied the setattr and the node stayed root:root, so Settings could not write it.
+allow vendor_qti_init_shell vendor_sysfs_balmuda_batt_care:file { getattr setattr };

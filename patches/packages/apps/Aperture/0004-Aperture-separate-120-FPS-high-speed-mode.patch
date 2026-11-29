@@ -1,0 +1,1212 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: glebn2 <40612835+glebn2@users.noreply.github.com>
+Date: Sun, 25 Oct 2026 12:00:00 +0300
+Subject: [PATCH] Aperture: separate 120 FPS high-speed mode
+
+CameraX cannot run constrained high-speed sessions on the Kyocera CamX HAL of
+BALMUDA Phone; a regular session gives only 104-111 fps with gaps. Add a
+"120 FPS" mode after VIDEO in the mode selector that opens its own screen
+(Camera2 constrained high-speed session + MediaRecorder): 1080p or 720p at
+120 fps, real time with sound or 4x slow motion. The screen reuses the camera
+layout; its photo/video/scan buttons return to the picked mode. Hidden in
+secure and single-capture modes.
+---
+ app/src/main/AndroidManifest.xml              |    8 +
+ .../org/lineageos/aperture/CameraActivity.kt  |   17 +
+ .../lineageos/aperture/HighSpeedActivity.kt   | 1027 +++++++++++++++++
+ .../ui/views/CameraModeSelectorLayout.kt      |   40 +
+ app/src/main/res/values-ru/strings.xml        |    7 +
+ app/src/main/res/values/strings.xml           |    7 +
+ 6 files changed, 1106 insertions(+)
+ create mode 100644 app/src/main/java/org/lineageos/aperture/HighSpeedActivity.kt
+
+diff --git a/app/src/main/AndroidManifest.xml b/app/src/main/AndroidManifest.xml
+index 639a85e..9960437 100644
+--- a/app/src/main/AndroidManifest.xml
++++ b/app/src/main/AndroidManifest.xml
+@@ -148,6 +148,14 @@
+             </intent-filter>
+         </activity>
+ 
++        <!-- BALMUDA Phone: 120 fps high-speed mode -->
++        <activity
++            android:name=".HighSpeedActivity"
++            android:configChanges="orientation|screenLayout|screenSize|smallestScreenSize|keyboardHidden"
++            android:exported="false"
++            android:screenOrientation="nosensor"
++            android:theme="@style/Theme.Aperture.Camera" />
++
+         <activity
+             android:name=".SettingsActivity"
+             android:configChanges="orientation|screenLayout|screenSize|smallestScreenSize|keyboardHidden"
+diff --git a/app/src/main/java/org/lineageos/aperture/CameraActivity.kt b/app/src/main/java/org/lineageos/aperture/CameraActivity.kt
+index 5f10d09..0073b99 100644
+--- a/app/src/main/java/org/lineageos/aperture/CameraActivity.kt
++++ b/app/src/main/java/org/lineageos/aperture/CameraActivity.kt
+@@ -203,6 +203,15 @@ open class CameraActivity : AppCompatActivity(R.layout.activity_camera) {
+      */
+     private val secureMediaUris = ArrayDeque<Uri>()
+ 
++    // BALMUDA Phone: the mode picked on the high-speed screen
++    private val highSpeedLauncher = registerForActivityResult(
++        androidx.activity.result.contract.ActivityResultContracts.StartActivityForResult()
++    ) { result ->
++        result.data?.getStringExtra(HighSpeedActivity.EXTRA_CAMERA_MODE)?.let {
++            viewModel.setCameraMode(CameraMode.valueOf(it))
++        }
++    }
++
+     // QR
+     private val qrBottomSheetDialog by lazy { QrBottomSheetDialog(this) }
+     private val isGoogleLensAvailable by lazy { GoogleLensUtils.isGoogleLensAvailable(this) }
+@@ -578,6 +587,14 @@ open class CameraActivity : AppCompatActivity(R.layout.activity_camera) {
+             viewModel.setCameraMode(it)
+         }
+ 
++        // BALMUDA Phone: 120 fps high-speed mode, not on the lock screen
++        cameraModeSelectorLayout.setHighSpeedAvailable(
++            this !is SecureCameraActivity && HighSpeedActivity.isSupported(this)
++        )
++        cameraModeSelectorLayout.onHighSpeedSelectedCallback = {
++            highSpeedLauncher.launch(Intent(this, HighSpeedActivity::class.java))
++        }
++
+         // Bind viewfinder and preview blur view
+         previewBlurView.previewView = viewFinder
+ 
+diff --git a/app/src/main/java/org/lineageos/aperture/HighSpeedActivity.kt b/app/src/main/java/org/lineageos/aperture/HighSpeedActivity.kt
+new file mode 100644
+index 0000000..638d20a
+--- /dev/null
++++ b/app/src/main/java/org/lineageos/aperture/HighSpeedActivity.kt
+@@ -0,0 +1,1027 @@
++/*
++ * SPDX-FileCopyrightText: The LineageOS Project
++ * SPDX-License-Identifier: Apache-2.0
++ */
++
++package org.lineageos.aperture
++
++import android.Manifest
++import android.content.ContentValues
++import android.content.Context
++import android.content.Intent
++import android.content.pm.PackageManager
++import android.net.Uri
++import android.graphics.drawable.AnimatedVectorDrawable
++import android.hardware.camera2.CameraCaptureSession
++import android.hardware.camera2.CameraCharacteristics
++import android.hardware.camera2.CameraConstrainedHighSpeedCaptureSession
++import android.hardware.camera2.CameraDevice
++import android.hardware.camera2.CameraManager
++import android.hardware.camera2.CaptureFailure
++import android.hardware.camera2.CaptureRequest
++import android.media.MediaCodec
++import android.media.MediaExtractor
++import android.media.MediaMuxer
++import android.media.MediaRecorder
++import android.os.Bundle
++import android.os.Handler
++import android.os.HandlerThread
++import android.os.Looper
++import android.os.StatFs
++import android.os.SystemClock
++import android.provider.MediaStore
++import android.util.Log
++import android.util.Range
++import android.util.Size
++import android.view.KeyEvent
++import android.view.OrientationEventListener
++import android.view.Surface
++import android.view.SurfaceHolder
++import android.view.SurfaceView
++import android.view.View
++import android.view.ViewGroup
++import android.view.Gravity
++import android.widget.Button
++import android.widget.ImageButton
++import android.widget.ImageView
++import android.widget.FrameLayout
++import android.widget.Toast
++import androidx.activity.enableEdgeToEdge
++import androidx.appcompat.app.AppCompatActivity
++import androidx.cardview.widget.CardView
++import androidx.core.content.ContextCompat
++import androidx.core.view.ViewCompat
++import androidx.core.view.WindowInsetsCompat
++import androidx.core.view.isInvisible
++import androidx.core.view.isVisible
++import androidx.core.view.updateLayoutParams
++import androidx.core.view.doOnLayout
++import androidx.lifecycle.Lifecycle
++import androidx.lifecycle.lifecycleScope
++import androidx.lifecycle.repeatOnLifecycle
++import coil3.load
++import coil3.request.crossfade
++import coil3.request.error
++import coil3.size.Scale
++import coil3.video.VideoFrameDecoder
++import kotlinx.coroutines.launch
++import org.lineageos.aperture.ext.px
++import org.lineageos.aperture.ext.slide
++import org.lineageos.aperture.ext.slideDown
++import org.lineageos.aperture.models.CameraState
++import org.lineageos.aperture.ui.views.CameraModeSelectorLayout
++import org.lineageos.aperture.models.CameraMode
++import java.io.File
++import java.nio.ByteBuffer
++import java.text.SimpleDateFormat
++import java.util.Locale
++import java.util.concurrent.Executors
++import java.util.concurrent.atomic.AtomicInteger
++
++/**
++ * BALMUDA Phone: 120 fps video in a constrained high-speed session.
++ *
++ * CameraX cannot drive the Kyocera HAL in high-speed mode, so this screen uses Camera2 and
++ * MediaRecorder directly. The HAL needs the encoder surface in every request and the encoder must
++ * consume buffers, so a MediaRecorder is always prepared on a persistent input surface before the
++ * session starts and again right after each recording. The clip is always recorded at 120 fps.
++ * The screen reuses CameraActivity's layout (activity_camera): the viewfinder is a SurfaceView
++ * inside the PreviewView, the top bar holds size and speed, the flash button is the torch.
++ * The clip is always recorded at 120 fps into the cache, then remuxed into DCIM/Camera with the
++ * rotation of the moment the recording started: as is (real time, with sound) or with the
++ * timestamps stretched 4x (slow motion, 30 fps playback, no sound). A recorder prepared moments
++ * ago gets no frames for a while (29.11: a start right after prepare() lost the whole clip, 0.3 s
++ * after lost ~1 s), so a start waits until the recorder is RECORDER_WARMUP_MS old.
++ */
++class HighSpeedActivity : AppCompatActivity(R.layout.activity_camera) {
++    // Views (CameraActivity's layout)
++    private val mainLayout by lazy { findViewById<View>(R.id.mainLayout) }
++    private val viewFinder by lazy { findViewById<FrameLayout>(R.id.viewFinder) }
++    private val secondaryTopBarLayout by lazy { findViewById<View>(R.id.secondaryTopBarLayout) }
++    private val sizeButton by lazy { findViewById<Button>(R.id.videoQualityButton) }
++    private val speedButton by lazy { findViewById<Button>(R.id.videoFrameRateButton) }
++    private val proButton by lazy { findViewById<View>(R.id.proButton) }
++    private val torchButton by lazy { findViewById<ImageButton>(R.id.flashButton) }
++    private val shutterButton by lazy { findViewById<ImageButton>(R.id.shutterButton) }
++    private val galleryCardView by lazy { findViewById<CardView>(R.id.galleryButtonCardView) }
++    private val galleryIconImageView by lazy { findViewById<ImageView>(R.id.galleryButtonIconImageView) }
++    private val galleryPreviewImageView by lazy { findViewById<ImageView>(R.id.galleryButtonPreviewImageView) }
++    private val cameraModeSelectorLayout by lazy {
++        findViewById<CameraModeSelectorLayout>(R.id.cameraModeSelectorLayout)
++    }
++
++    // The high-speed preview, sized to 9:16 inside the viewfinder area
++    private val surfaceView by lazy { SurfaceView(this) }
++
++    private val cameraManager by lazy { getSystemService(CameraManager::class.java) }
++    private val preferences by lazy { getSharedPreferences(PREFERENCES_NAME, MODE_PRIVATE) }
++    private val handler = Handler(Looper.getMainLooper())
++
++    private lateinit var camera: HighSpeedCamera
++    private lateinit var size: Size
++    private var slowMotion = false
++    private var torch = false
++    private var galleryUri: Uri? = null
++
++    // Camera state, all touched on the main thread only
++    private var active = false
++    private var surfaceReady = false
++    private var cameraAvailable = false
++    private var opening = false
++    // Set on a session failure: no automatic reopen until resumed again or the size changes
++    private var failed = false
++    private var device: CameraDevice? = null
++    private var session: CameraConstrainedHighSpeedCaptureSession? = null
++    private var persistentSurface: Surface? = null
++    private var recorder: MediaRecorder? = null
++    private var recorderFile: File? = null
++    private var recorderHasAudio = false
++    private var recorderArmedAt = 0L
++    private var recorderMaxBytes = 0L
++    private var startPending = false
++    @Volatile private var recorderLimitReached = false
++
++    // Repeating request targets, to rebuild the burst (torch)
++    private var previewTarget: Surface? = null
++    private var encoderTarget: Surface? = null
++
++    // Capture results arrive 120 times a second: keep them off the main thread
++    private val captureThread = HandlerThread("HighSpeedCapture").apply { start() }
++    private val captureHandler = Handler(captureThread.looper)
++    private val failedCaptures = AtomicInteger()
++    private val lostBuffers = AtomicInteger()
++    private val captureCallback = object : CameraCaptureSession.CaptureCallback() {
++        override fun onCaptureFailed(
++            session: CameraCaptureSession, request: CaptureRequest, failure: CaptureFailure
++        ) {
++            failedCaptures.incrementAndGet()
++        }
++
++        override fun onCaptureBufferLost(
++            session: CameraCaptureSession, request: CaptureRequest, target: Surface, frame: Long
++        ) {
++            lostBuffers.incrementAndGet()
++        }
++    }
++
++    // Recording state
++    private var recording = false
++    private var recordingStart = 0L
++    private var recordingStartWallTime = 0L
++    private var recordingSlowMotion = false
++    private var recordingOrientation = 0
++    private var deviceOrientation = 0
++
++    private val orientationListener by lazy {
++        object : OrientationEventListener(this) {
++            override fun onOrientationChanged(orientation: Int) {
++                if (orientation == ORIENTATION_UNKNOWN) {
++                    return
++                }
++                deviceOrientation = ((orientation + 45) / 90 * 90) % 360
++            }
++        }
++    }
++
++    private val startRunnable = Runnable {
++        startPending = false
++        startRecording()
++    }
++
++    // When the video core is overloaded (e.g. a background player holds a 1080p decoder), the kernel
++    // refuses the encoder session at start and MediaRecorder silently gets no frames. Catch it early
++    // instead of losing the whole clip: the file gets its header (with the reserved moov space, ~400 KB)
++    // at start and then grows with every written chunk, so no growth for 2 s means no frames.
++    private var encoderBusy = false
++    private var encoderCheckSize = -1L
++    private val encoderCheckRunnable = object : Runnable {
++        override fun run() {
++            val size = recorderFile?.length() ?: return
++            if (!recording) {
++                return
++            }
++            if (encoderCheckSize < 0) {
++                encoderCheckSize = size
++                handler.postDelayed(this, ENCODER_CHECK_WINDOW_MS)
++            } else if (size == encoderCheckSize) {
++                Log.w(LOG_TAG, "No video data for $ENCODER_CHECK_WINDOW_MS ms ($size bytes), stopping")
++                encoderBusy = true
++                stopRecording()
++            }
++        }
++    }
++
++    private val availabilityCallback = object : CameraManager.AvailabilityCallback() {
++        override fun onCameraAvailable(cameraId: String) {
++            if (cameraId == camera.id) {
++                cameraAvailable = true
++                maybeOpenCamera()
++            }
++        }
++
++        override fun onCameraUnavailable(cameraId: String) {
++            if (cameraId == camera.id) {
++                cameraAvailable = false
++            }
++        }
++    }
++
++    private val timerRunnable = object : Runnable {
++        override fun run() {
++            if (!recording) {
++                return
++            }
++            cameraModeSelectorLayout.setVideoRecordingDuration(
++                (SystemClock.elapsedRealtime() - recordingStart) * 1_000_000L
++            )
++            handler.postDelayed(this, 250)
++        }
++    }
++
++    override fun onCreate(savedInstanceState: Bundle?) {
++        enableEdgeToEdge()
++        super.onCreate(savedInstanceState)
++
++        // Recorder files left behind when the process was killed while armed
++        cacheDir.listFiles { file -> file.name.startsWith("high_speed_") }?.forEach { it.delete() }
++
++        camera = findCamera(cameraManager) ?: run {
++            finish()
++            return
++        }
++        size = camera.sizes.firstOrNull {
++            it.height == preferences.getInt(KEY_HEIGHT, camera.sizes.first().height)
++        } ?: camera.sizes.first()
++        slowMotion = preferences.getBoolean(KEY_SLOW_MOTION, false)
++
++        // Only the controls that apply here
++        for (id in HIDDEN_VIEWS) {
++            findViewById<View>(id)?.isVisible = false
++        }
++        findViewById<View>(R.id.lensSelectorLayout)?.isInvisible = true
++        findViewById<View>(R.id.flipCameraButton)?.isInvisible = true
++
++        ViewCompat.setOnApplyWindowInsetsListener(mainLayout) { _, windowInsets ->
++            val insets = windowInsets.getInsets(WindowInsetsCompat.Type.systemBars())
++            cameraModeSelectorLayout.updateLayoutParams<ViewGroup.MarginLayoutParams> {
++                bottomMargin = insets.bottom
++                leftMargin = insets.left
++                rightMargin = insets.right
++            }
++            windowInsets
++        }
++
++        // 16:9 stream shown 9:16, fit into the viewfinder area like PreviewView's fitCenter
++        viewFinder.addView(surfaceView, FrameLayout.LayoutParams(0, 0, Gravity.CENTER))
++        viewFinder.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
++            val width = minOf(viewFinder.width, viewFinder.height * 9 / 16)
++            val height = width * 16 / 9
++            val params = surfaceView.layoutParams
++            if (params.width != width || params.height != height) {
++                params.width = width
++                params.height = height
++                // Not from inside the layout pass
++                surfaceView.post { surfaceView.layoutParams = params }
++            }
++        }
++        viewFinder.setOnClickListener { secondaryTopBarLayout.slideDown() }
++        proButton.setOnClickListener { secondaryTopBarLayout.slide() }
++
++        cameraModeSelectorLayout.setHighSpeedAvailable(true)
++        cameraModeSelectorLayout.setHighSpeedSelected()
++        cameraModeSelectorLayout.onModeSelectedCallback = { finishWithMode(it) }
++
++        sizeButton.setOnClickListener {
++            if (camera.sizes.size < 2) {
++                return@setOnClickListener
++            }
++            size = camera.sizes[(camera.sizes.indexOf(size) + 1) % camera.sizes.size]
++            preferences.edit().putInt(KEY_HEIGHT, size.height).apply()
++            // The preview and the encoder must have the same size: rebuild everything
++            closeCamera()
++            failed = false
++            surfaceReady = false
++            surfaceView.holder.setFixedSize(size.width, size.height)
++            updateUi()
++        }
++        speedButton.setOnClickListener {
++            slowMotion = !slowMotion
++            preferences.edit().putBoolean(KEY_SLOW_MOTION, slowMotion).apply()
++            // Real time records sound, slow motion does not: prepare a matching recorder
++            if (session != null && !recording) {
++                releaseRecorder()
++                armRecorderOrFail()
++            }
++            updateUi()
++        }
++        torchButton.isInvisible = !camera.hasFlash
++        torchButton.setOnClickListener {
++            torch = !torch
++            session?.let { startRepeating(it) }
++            updateUi()
++        }
++        galleryCardView.setOnClickListener { openGallery() }
++        lifecycleScope.launch {
++            lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
++                (application as ApertureApplication).mediaRepository.capturedMedia().collect {
++                    updateGalleryButton(it.firstOrNull())
++                }
++            }
++        }
++
++        shutterButton.setOnClickListener { toggleRecording() }
++        // Idle video look, as CameraActivity's ShutterAnimation.InitVideo
++        (ContextCompat.getDrawable(this, R.drawable.avd_mode_video_photo) as AnimatedVectorDrawable)
++            .let {
++                shutterButton.setImageDrawable(it)
++                it.reset()
++            }
++
++        surfaceView.holder.setFixedSize(size.width, size.height)
++        surfaceView.holder.addCallback(object : SurfaceHolder.Callback {
++            override fun surfaceCreated(holder: SurfaceHolder) {}
++
++            override fun surfaceChanged(
++                holder: SurfaceHolder, format: Int, width: Int, height: Int
++            ) {
++                surfaceReady = width == size.width && height == size.height
++                maybeOpenCamera()
++            }
++
++            override fun surfaceDestroyed(holder: SurfaceHolder) {
++                surfaceReady = false
++                closeCamera()
++            }
++        })
++
++        updateUi()
++    }
++
++    override fun onResume() {
++        super.onResume()
++
++        active = true
++        failed = false
++        orientationListener.enable()
++        // Reports the current state right away; CameraX releases the camera when
++        // CameraActivity stops, then this opens it
++        cameraManager.registerAvailabilityCallback(availabilityCallback, handler)
++    }
++
++    override fun onDestroy() {
++        captureThread.quitSafely()
++
++        super.onDestroy()
++    }
++
++    override fun onPause() {
++        active = false
++        cameraManager.unregisterAvailabilityCallback(availabilityCallback)
++        orientationListener.disable()
++        closeCamera()
++
++        super.onPause()
++    }
++
++    override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
++        return when (keyCode) {
++            KeyEvent.KEYCODE_CAMERA,
++            KeyEvent.KEYCODE_VOLUME_UP,
++            KeyEvent.KEYCODE_VOLUME_DOWN -> {
++                if (event.repeatCount == 0) {
++                    toggleRecording()
++                }
++                true
++            }
++
++            else -> super.onKeyDown(keyCode, event)
++        }
++    }
++
++    private fun finishWithMode(cameraMode: CameraMode) {
++        if (recording) {
++            return
++        }
++        setResult(RESULT_OK, Intent().putExtra(EXTRA_CAMERA_MODE, cameraMode.name))
++        finish()
++    }
++
++    private fun maybeOpenCamera() {
++        if (!active || failed || !surfaceReady || !cameraAvailable || device != null || opening) {
++            return
++        }
++
++        opening = true
++        try {
++            cameraManager.openCamera(camera.id, object : CameraDevice.StateCallback() {
++                override fun onOpened(cameraDevice: CameraDevice) {
++                    opening = false
++                    if (!active || !surfaceReady) {
++                        cameraDevice.close()
++                        return
++                    }
++                    device = cameraDevice
++                    createSession(cameraDevice)
++                }
++
++                override fun onDisconnected(cameraDevice: CameraDevice) {
++                    opening = false
++                    if (device === cameraDevice) {
++                        closeCamera()
++                    } else {
++                        cameraDevice.close()
++                    }
++                }
++
++                override fun onError(cameraDevice: CameraDevice, error: Int) {
++                    Log.e(LOG_TAG, "Camera error $error")
++                    onDisconnected(cameraDevice)
++                }
++            }, handler)
++        } catch (e: Exception) {
++            opening = false
++            Log.e(LOG_TAG, "Failed to open camera", e)
++        }
++    }
++
++    private fun createSession(cameraDevice: CameraDevice) {
++        val previewSurface = surfaceView.holder.surface
++        val encoderSurface = MediaCodec.createPersistentInputSurface().also {
++            persistentSurface = it
++        }
++
++        try {
++            // The encoder must take buffers from the first request on
++            armRecorder()
++
++            cameraDevice.createConstrainedHighSpeedCaptureSession(
++                listOf(previewSurface, encoderSurface),
++                object : CameraCaptureSession.StateCallback() {
++                    override fun onConfigured(captureSession: CameraCaptureSession) {
++                        if (device !== cameraDevice) {
++                            captureSession.close()
++                            return
++                        }
++                        val highSpeedSession =
++                            captureSession as CameraConstrainedHighSpeedCaptureSession
++                        try {
++                            previewTarget = previewSurface
++                            encoderTarget = encoderSurface
++                            startRepeating(highSpeedSession)
++                            session = highSpeedSession
++                        } catch (e: Exception) {
++                            Log.e(LOG_TAG, "Failed to start the high-speed request", e)
++                            failAndClose()
++                        }
++                        updateUi()
++                    }
++
++                    override fun onConfigureFailed(captureSession: CameraCaptureSession) {
++                        Log.e(LOG_TAG, "High-speed session configuration failed")
++                        if (device === cameraDevice) {
++                            failAndClose()
++                        }
++                    }
++                },
++                handler
++            )
++        } catch (e: Exception) {
++            Log.e(LOG_TAG, "Failed to create the high-speed session", e)
++            failAndClose()
++        }
++    }
++
++    private fun startRepeating(highSpeedSession: CameraConstrainedHighSpeedCaptureSession) {
++        val request = highSpeedSession.device.createCaptureRequest(
++            CameraDevice.TEMPLATE_RECORD
++        ).apply {
++            previewTarget?.let { addTarget(it) }
++            encoderTarget?.let { addTarget(it) }
++            set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, Range(FRAME_RATE, FRAME_RATE))
++            if (camera.hasFlash) {
++                set(
++                    CaptureRequest.FLASH_MODE,
++                    if (torch) CaptureRequest.FLASH_MODE_TORCH else CaptureRequest.FLASH_MODE_OFF
++                )
++            }
++        }.build()
++        highSpeedSession.setRepeatingBurst(
++            highSpeedSession.createHighSpeedRequestList(request), captureCallback, captureHandler
++        )
++    }
++
++    private fun failAndClose() {
++        failed = true
++        Toast.makeText(this, R.string.high_speed_error, Toast.LENGTH_SHORT).show()
++        closeCamera()
++    }
++
++    private fun closeCamera() {
++        handler.removeCallbacks(startRunnable)
++        handler.removeCallbacks(encoderCheckRunnable)
++        startPending = false
++        if (recording) {
++            stopRecording()
++        }
++        session?.let {
++            runCatching { it.close() }
++        }
++        session = null
++        previewTarget = null
++        encoderTarget = null
++        device?.close()
++        device = null
++        releaseRecorder()
++        persistentSurface?.release()
++        persistentSurface = null
++
++        updateUi()
++    }
++
++    private fun currentOrientation() =
++        // Back camera: the sensor orientation plus the device rotation
++        (camera.sensorOrientation + deviceOrientation) % 360
++
++    /** Bytes a new clip may take in the cache: it is copied into DCIM/Camera afterwards. */
++    private fun storageLimit(): Long {
++        val free = runCatching { StatFs(filesDir.path).availableBytes }.getOrDefault(0L)
++        return (free - STORAGE_RESERVE).coerceAtLeast(0L) / 2
++    }
++
++    private fun armRecorder() {
++        val surface = persistentSurface ?: return
++        val withAudio = !slowMotion && checkSelfPermission(Manifest.permission.RECORD_AUDIO) ==
++                PackageManager.PERMISSION_GRANTED
++        // MediaRecorder needs a positive limit even when there is no room; start refuses then
++        val maxBytes = storageLimit().coerceAtLeast(MIN_CLIP_BYTES)
++        val file = File(cacheDir, "high_speed_${SystemClock.elapsedRealtimeNanos()}.mp4")
++
++        val mediaRecorder = MediaRecorder(this)
++        try {
++            mediaRecorder.apply {
++                if (withAudio) {
++                    setAudioSource(MediaRecorder.AudioSource.CAMCORDER)
++                }
++                setVideoSource(MediaRecorder.VideoSource.SURFACE)
++                setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
++                setVideoEncoder(MediaRecorder.VideoEncoder.H264)
++                if (withAudio) {
++                    setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
++                    setAudioEncodingBitRate(192_000)
++                    setAudioSamplingRate(48_000)
++                    setAudioChannels(2)
++                }
++                setVideoSize(size.width, size.height)
++                setCaptureRate(FRAME_RATE.toDouble())
++                setVideoFrameRate(FRAME_RATE)
++                // 120 fps: as much per frame as 20 / 10 Mbit/s at 30 fps
++                setVideoEncodingBitRate(if (size.height >= 1080) 80_000_000 else 40_000_000)
++                setMaxFileSize(maxBytes)
++                setOnInfoListener { _, what, _ ->
++                    if (what == MediaRecorder.MEDIA_RECORDER_INFO_MAX_FILESIZE_REACHED) {
++                        recorderLimitReached = true
++                        handler.post {
++                            if (recording) {
++                                stopRecording()
++                            }
++                        }
++                    }
++                }
++                setInputSurface(surface)
++                setOutputFile(file)
++                prepare()
++            }
++        } catch (e: Exception) {
++            mediaRecorder.release()
++            file.delete()
++            throw e
++        }
++
++        recorder = mediaRecorder
++        recorderFile = file
++        recorderHasAudio = withAudio
++        recorderArmedAt = SystemClock.elapsedRealtime()
++        recorderMaxBytes = maxBytes
++        recorderLimitReached = false
++    }
++
++    private fun armRecorderOrFail() {
++        try {
++            armRecorder()
++        } catch (e: Exception) {
++            Log.e(LOG_TAG, "Failed to prepare the recorder", e)
++            failAndClose()
++        }
++    }
++
++    private fun releaseRecorder() {
++        recorder?.release()
++        recorder = null
++        recorderFile?.delete()
++        recorderFile = null
++    }
++
++    private fun toggleRecording() {
++        if (startPending) {
++            return
++        }
++        if (recording) {
++            stopRecording()
++        } else {
++            startRecording()
++        }
++    }
++
++    private fun startRecording() {
++        if (recorder == null || session == null) {
++            return
++        }
++
++        val limit = storageLimit()
++        if (limit < MIN_CLIP_BYTES) {
++            Toast.makeText(this, R.string.high_speed_no_space, Toast.LENGTH_SHORT).show()
++            return
++        }
++        // The size limit is fixed at prepare(); re-arm only if the free space really dropped
++        if (limit + REARM_SPACE_SLACK < recorderMaxBytes) {
++            releaseRecorder()
++            armRecorderOrFail()
++        }
++        val mediaRecorder = recorder ?: return
++
++        // A fresh recorder gets no frames for a while: hold the start until it is warm
++        val wait = recorderArmedAt + RECORDER_WARMUP_MS - SystemClock.elapsedRealtime()
++        if (wait > 0) {
++            startPending = true
++            shutterButton.isEnabled = false
++            handler.postDelayed(startRunnable, wait)
++            return
++        }
++
++        failedCaptures.set(0)
++        lostBuffers.set(0)
++        try {
++            mediaRecorder.start()
++        } catch (e: Exception) {
++            Log.e(LOG_TAG, "Failed to start recording", e)
++            releaseRecorder()
++            armRecorderOrFail()
++            return
++        }
++
++        recording = true
++        encoderBusy = false
++        encoderCheckSize = -1L
++        handler.postDelayed(encoderCheckRunnable, ENCODER_CHECK_DELAY_MS)
++        recordingStart = SystemClock.elapsedRealtime()
++        recordingStartWallTime = System.currentTimeMillis()
++        recordingSlowMotion = slowMotion
++        recordingOrientation = currentOrientation()
++        startShutterAnimation(R.drawable.avd_video_start)
++        secondaryTopBarLayout.slideDown()
++        cameraModeSelectorLayout.setVideoRecordingDuration(0)
++        cameraModeSelectorLayout.setCameraState(CameraState.RECORDING_VIDEO)
++        handler.post(timerRunnable)
++        updateUi()
++    }
++
++    private fun stopRecording() {
++        if (!recording) {
++            return
++        }
++        recording = false
++        handler.removeCallbacks(timerRunnable)
++        handler.removeCallbacks(encoderCheckRunnable)
++
++        val mediaRecorder = recorder
++        val file = recorderFile
++        val hasAudio = recorderHasAudio
++        recorder = null
++        recorderFile = null
++
++        val stopped = try {
++            mediaRecorder?.stop()
++            true
++        } catch (e: RuntimeException) {
++            // Thrown when the clip has no frames, e.g. on an immediate stop. After the size limit
++            // the recorder has already finalized the file itself.
++            if (!recorderLimitReached) {
++                Log.w(LOG_TAG, "Recording stopped without data", e)
++            }
++            recorderLimitReached
++        }
++        mediaRecorder?.release()
++        Log.i(
++            LOG_TAG, "High-speed clip: ${failedCaptures.get()} failed captures, " +
++                    "${lostBuffers.get()} lost buffers"
++        )
++
++        when {
++            encoderBusy -> {
++                file?.delete()
++                Toast.makeText(this, R.string.high_speed_encoder_busy, Toast.LENGTH_LONG).show()
++            }
++
++            !stopped -> {
++                file?.delete()
++                // An instant start/stop has no frames; anything longer is a real failure
++                if (SystemClock.elapsedRealtime() - recordingStart > 1000) {
++                    Toast.makeText(this, R.string.high_speed_error, Toast.LENGTH_SHORT).show()
++                }
++            }
++
++            file != null -> save(
++                file, recordingSlowMotion, hasAudio, recordingOrientation, recordingStartWallTime
++            )
++        }
++
++        startShutterAnimation(R.drawable.avd_video_end)
++        cameraModeSelectorLayout.setCameraState(CameraState.IDLE)
++
++        // Ready for the next clip on the same session
++        if (active && session != null) {
++            armRecorderOrFail()
++        }
++        updateUi()
++    }
++
++    private fun save(
++        file: File, slowMotion: Boolean, hasAudio: Boolean, orientation: Int, timestamp: Long
++    ) {
++        val context = applicationContext
++        saveExecutor.execute {
++            val saved = try {
++                remux(context, file, slowMotion, hasAudio, orientation, timestamp)
++                true
++            } catch (e: Exception) {
++                Log.e(LOG_TAG, "Failed to save the video", e)
++                false
++            } finally {
++                file.delete()
++            }
++
++            if (!saved) {
++                handler.post {
++                    Toast.makeText(context, R.string.high_speed_error, Toast.LENGTH_SHORT).show()
++                }
++            }
++        }
++    }
++
++    private fun updateGalleryButton(uri: Uri?) {
++        galleryUri = uri
++        if (uri == null) {
++            galleryIconImageView.isVisible = true
++            galleryPreviewImageView.isVisible = false
++            return
++        }
++        galleryPreviewImageView.load(uri) {
++            decoderFactory(VideoFrameDecoder.Factory())
++            crossfade(true)
++            scale(Scale.FILL)
++            // The view starts gone (0x0): give Coil the card size, as CameraActivity does
++            size(75.px)
++            error(R.drawable.ic_image)
++            listener(
++                onError = { _, _ ->
++                    galleryPreviewImageView.isVisible = false
++                    galleryIconImageView.isVisible = true
++                },
++                onSuccess = { _, _ ->
++                    galleryPreviewImageView.isVisible = true
++                    galleryIconImageView.isVisible = false
++                }
++            )
++        }
++    }
++
++    private fun openGallery() {
++        val uri = galleryUri
++        val actions = listOf(MediaStore.ACTION_REVIEW, Intent.ACTION_VIEW)
++        for (action in actions) {
++            val intent = if (uri != null) {
++                Intent(action, uri).apply { flags = Intent.FLAG_GRANT_READ_URI_PERMISSION }
++            } else {
++                Intent(Intent.ACTION_VIEW).apply { type = "image/*" }
++            }
++            if (runCatching { startActivity(intent) }.isSuccess) {
++                return
++            }
++        }
++    }
++
++    private fun startShutterAnimation(drawableId: Int) {
++        shutterButton.setImageResource(drawableId)
++        (shutterButton.drawable as? AnimatedVectorDrawable)?.start()
++    }
++
++    private fun updateUi() {
++        if (!::camera.isInitialized) {
++            return
++        }
++
++        sizeButton.text = getString(
++            if (size.height >= 1080) R.string.video_quality_fhd else R.string.video_quality_hd
++        )
++        // Not the Relative variant: AppCompat tints only these
++        sizeButton.setCompoundDrawablesWithIntrinsicBounds(
++            0, if (size.height >= 1080) R.drawable.ic_full_hd else R.drawable.ic_hd, 0, 0
++        )
++        speedButton.text = getString(
++            if (slowMotion) R.string.high_speed_slow else R.string.high_speed_realtime
++        )
++
++        speedButton.setCompoundDrawablesWithIntrinsicBounds(0, R.drawable.ic_video_frame_rate, 0, 0)
++        torchButton.setImageResource(
++            if (torch) R.drawable.ic_flashlight_on else R.drawable.ic_flash_off
++        )
++
++        val ready = session != null
++        sizeButton.isEnabled = ready && !recording && camera.sizes.size > 1
++        speedButton.isEnabled = ready && !recording
++        torchButton.isEnabled = ready && !recording
++        proButton.isEnabled = !recording
++        shutterButton.isEnabled = ready && !startPending && (recording || recorder != null)
++        galleryCardView.isEnabled = !recording
++    }
++
++    data class HighSpeedCamera(
++        val id: String,
++        val sizes: List<Size>,
++        val sensorOrientation: Int,
++        val hasFlash: Boolean,
++    )
++
++    companion object {
++        private const val LOG_TAG = "Aperture"
++
++        const val EXTRA_CAMERA_MODE = "camera_mode"
++
++        private const val FRAME_RATE = 120
++        private val SIZES = listOf(Size(1920, 1080), Size(1280, 720))
++
++        private const val PREFERENCES_NAME = "high_speed"
++        private const val KEY_HEIGHT = "height"
++        private const val KEY_SLOW_MOTION = "slow_motion"
++
++        private const val SLOW_MOTION_FACTOR = 4
++        private const val FILENAME_FORMAT = "yyyy-MM-dd-HH-mm-ss-SSS"
++        private const val STORAGE_DESTINATION = "DCIM/Camera"
++        private const val SAMPLE_BUFFER_SIZE = 8 * 1024 * 1024
++        private val HIDDEN_VIEWS = intArrayOf(
++            R.id.previewBlurView, R.id.viewFinderFocus, R.id.gridView, R.id.levelerView,
++            R.id.islandView, R.id.countDownView, R.id.zoomLevel, R.id.exposureLevel,
++            R.id.aspectRatioButton, R.id.effectButton, R.id.videoDynamicRangeButton,
++            R.id.micButton, R.id.timerButton, R.id.gridButton, R.id.settingsButton,
++            R.id.googleLensButton, R.id.videoRecordingStateButton, R.id.screenFlashView,
++            R.id.capturePreviewLayout,
++        )
++
++        private const val RECORDER_WARMUP_MS = 1500L
++        private const val REARM_SPACE_SLACK = 256L * 1024 * 1024
++        private const val STORAGE_RESERVE = 300L * 1024 * 1024
++        private const val MIN_CLIP_BYTES = 100L * 1024 * 1024
++        private const val ENCODER_CHECK_DELAY_MS = 500L
++        private const val ENCODER_CHECK_WINDOW_MS = 2000L
++
++        private fun timeString(timestamp: Long): String =
++            SimpleDateFormat(FILENAME_FORMAT, Locale.US).format(timestamp)
++
++        private fun pendingVideoValues(timestamp: Long) = ContentValues().apply {
++            put(MediaStore.MediaColumns.DISPLAY_NAME, timeString(timestamp))
++            put(MediaStore.MediaColumns.MIME_TYPE, "video/mp4")
++            put(MediaStore.Video.Media.RELATIVE_PATH, STORAGE_DESTINATION)
++            put(MediaStore.MediaColumns.IS_PENDING, 1)
++        }
++
++        // Remuxing outlives the activity, one clip at a time
++        private val saveExecutor = Executors.newSingleThreadExecutor()
++
++        /** The back camera that runs [SIZES] at exactly [FRAME_RATE] fps in high-speed mode. */
++        fun findCamera(cameraManager: CameraManager): HighSpeedCamera? =
++            cameraManager.cameraIdList.firstNotNullOfOrNull { id ->
++                runCatching {
++                    val characteristics = cameraManager.getCameraCharacteristics(id)
++                    if (characteristics[CameraCharacteristics.LENS_FACING] !=
++                        CameraCharacteristics.LENS_FACING_BACK
++                    ) {
++                        return@runCatching null
++                    }
++                    val capabilities = characteristics[
++                        CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES
++                    ] ?: return@runCatching null
++                    if (!capabilities.contains(
++                            CameraCharacteristics
++                                .REQUEST_AVAILABLE_CAPABILITIES_CONSTRAINED_HIGH_SPEED_VIDEO
++                        )
++                    ) {
++                        return@runCatching null
++                    }
++                    val map = characteristics[
++                        CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP
++                    ] ?: return@runCatching null
++                    val sizes = SIZES.filter { size ->
++                        runCatching {
++                            map.getHighSpeedVideoFpsRangesFor(size).any {
++                                it.lower == FRAME_RATE && it.upper == FRAME_RATE
++                            }
++                        }.getOrDefault(false)
++                    }
++                    sizes.takeIf { it.isNotEmpty() }?.let {
++                        HighSpeedCamera(
++                            id, it,
++                            characteristics[CameraCharacteristics.SENSOR_ORIENTATION] ?: 90,
++                            characteristics[CameraCharacteristics.FLASH_INFO_AVAILABLE] == true,
++                        )
++                    }
++                }.getOrNull()
++            }
++
++        fun isSupported(context: Context) =
++            findCamera(context.getSystemService(CameraManager::class.java)) != null
++
++        /**
++         * Copies the 120 fps clip into a new DCIM/Camera video. Slow motion multiplies the
++         * timestamps by [SLOW_MOTION_FACTOR] and drops the sound.
++         */
++        private fun remux(
++            context: Context,
++            source: File,
++            slowMotion: Boolean,
++            keepAudio: Boolean,
++            orientation: Int,
++            timestamp: Long,
++        ) {
++            val contentResolver = context.contentResolver
++            val uri = contentResolver.insert(
++                MediaStore.Video.Media.EXTERNAL_CONTENT_URI, pendingVideoValues(timestamp)
++            ) ?: throw IllegalStateException("MediaStore insert failed")
++
++            try {
++                contentResolver.openFileDescriptor(uri, "rw")!!.use { pfd ->
++                    val extractor = MediaExtractor()
++                    var muxer: MediaMuxer? = null
++                    try {
++                        extractor.setDataSource(source.path)
++                        muxer = MediaMuxer(
++                            pfd.fileDescriptor, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4
++                        )
++                        muxer.setOrientationHint(orientation)
++
++                        val tracks = mutableMapOf<Int, Int>()
++                        for (i in 0 until extractor.trackCount) {
++                            val format = extractor.getTrackFormat(i)
++                            val mime = format.getString(android.media.MediaFormat.KEY_MIME)
++                                ?: continue
++                            val isVideo = mime.startsWith("video/")
++                            if (!isVideo && !(keepAudio && mime.startsWith("audio/"))) {
++                                continue
++                            }
++                            extractor.selectTrack(i)
++                            tracks[i] = muxer.addTrack(format)
++                        }
++                        muxer.start()
++
++                        val scale = if (slowMotion) SLOW_MOTION_FACTOR.toLong() else 1L
++                        val buffer = ByteBuffer.allocateDirect(SAMPLE_BUFFER_SIZE)
++                        val info = MediaCodec.BufferInfo()
++                        while (true) {
++                            val track = extractor.sampleTrackIndex
++                            if (track < 0) {
++                                break
++                            }
++                            val sampleSize = extractor.readSampleData(buffer, 0)
++                            if (sampleSize < 0) {
++                                break
++                            }
++                            info.set(
++                                0,
++                                sampleSize,
++                                extractor.sampleTime * scale,
++                                if (extractor.sampleFlags and
++                                    MediaExtractor.SAMPLE_FLAG_SYNC != 0
++                                ) MediaCodec.BUFFER_FLAG_KEY_FRAME else 0
++                            )
++                            muxer.writeSampleData(tracks.getValue(track), buffer, info)
++                            extractor.advance()
++                        }
++                        muxer.stop()
++                    } finally {
++                        muxer?.release()
++                        extractor.release()
++                    }
++                }
++
++                contentResolver.update(
++                    uri,
++                    ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) },
++                    null,
++                    null
++                )
++            } catch (e: Exception) {
++                contentResolver.delete(uri, null, null)
++                throw e
++            }
++        }
++    }
++}
+diff --git a/app/src/main/java/org/lineageos/aperture/ui/views/CameraModeSelectorLayout.kt b/app/src/main/java/org/lineageos/aperture/ui/views/CameraModeSelectorLayout.kt
+index a32f3df..40da08e 100644
+--- a/app/src/main/java/org/lineageos/aperture/ui/views/CameraModeSelectorLayout.kt
++++ b/app/src/main/java/org/lineageos/aperture/ui/views/CameraModeSelectorLayout.kt
+@@ -40,6 +40,19 @@ class CameraModeSelectorLayout @JvmOverloads constructor(
+ 
+     var onModeSelectedCallback: (cameraMode: CameraMode) -> Unit = {}
+ 
++    // BALMUDA Phone: opens the 120 fps high-speed screen, see HighSpeedActivity
++    var onHighSpeedSelectedCallback: () -> Unit = {}
++    private var highSpeedAvailable = false
++    private val highSpeedButton by lazy {
++        MaterialButton::class.cast(
++            layoutInflater.inflate(R.layout.camera_mode_button, this, false)
++        ).apply {
++            setText(R.string.camera_mode_high_speed)
++            visibility = GONE
++            setOnClickListener { onHighSpeedSelectedCallback() }
++        }
++    }
++
+     init {
+         inflate(context, R.layout.camera_mode_selector_layout, this)
+ 
+@@ -60,6 +73,9 @@ class CameraModeSelectorLayout @JvmOverloads constructor(
+             }.also {
+                 cameraModeButtonsLinearLayout.addView(it)
+             }
++            if (cameraMode == CameraMode.VIDEO) {
++                cameraModeButtonsLinearLayout.addView(highSpeedButton)
++            }
+         }
+     }
+ 
+@@ -93,6 +109,25 @@ class CameraModeSelectorLayout @JvmOverloads constructor(
+         }
+     }
+ 
++    fun setHighSpeedAvailable(available: Boolean) {
++        highSpeedAvailable = available
++
++        updateButtons()
++    }
++
++    /** HighSpeedActivity: highlight the high-speed button instead of a [CameraMode]. */
++    fun setHighSpeedSelected() {
++        cameraToButton.forEach {
++            it.value.isEnabled = true
++        }
++        highSpeedButton.isEnabled = false
++
++        doOnLayout {
++            cameraModeHighlightButton.x = highSpeedButton.x + 16.px
++            cameraModeHighlightButton.width = highSpeedButton.width
++        }
++    }
++
+     fun setInSingleCaptureMode(inSingleCaptureMode: Boolean) {
+         this.inSingleCaptureMode = inSingleCaptureMode
+ 
+@@ -117,5 +152,10 @@ class CameraModeSelectorLayout @JvmOverloads constructor(
+         cameraToButton.forEach {
+             it.value.isInvisible = cameraState.isRecordingVideo || inSingleCaptureMode
+         }
++        highSpeedButton.visibility = when {
++            !highSpeedAvailable || inSingleCaptureMode -> GONE
++            cameraState.isRecordingVideo -> INVISIBLE
++            else -> VISIBLE
++        }
+     }
+ }
+diff --git a/app/src/main/res/values-ru/strings.xml b/app/src/main/res/values-ru/strings.xml
+index d6f4cf3..f557cda 100644
+--- a/app/src/main/res/values-ru/strings.xml
++++ b/app/src/main/res/values-ru/strings.xml
+@@ -184,4 +184,11 @@
+     <string name="video_mirror_mode_off">Выкл</string>
+     <string name="video_mirror_mode_on">Вкл</string>
+     <string name="video_mirror_mode_on_ffc_only">Только для фронтальной камеры</string>
++    <!-- BALMUDA Phone: high-speed mode -->
++    <string name="camera_mode_high_speed">120 к/с</string>
++    <string name="high_speed_realtime">Реальное время</string>
++    <string name="high_speed_slow">Замедление 4x</string>
++    <string name="high_speed_error">Ошибка записи 120 к/с</string>
++    <string name="high_speed_no_space">Недостаточно места</string>
++    <string name="high_speed_encoder_busy">Видеокодек перегружен, запись остановлена</string>
+ </resources>
+diff --git a/app/src/main/res/values/strings.xml b/app/src/main/res/values/strings.xml
+index f29f5c6..b33c339 100644
+--- a/app/src/main/res/values/strings.xml
++++ b/app/src/main/res/values/strings.xml
+@@ -251,4 +251,11 @@
+     <string name="video_mirror_mode_off">Off</string>
+     <string name="video_mirror_mode_on">On</string>
+     <string name="video_mirror_mode_on_ffc_only">Front facing camera only</string>
++    <!-- BALMUDA Phone: high-speed mode -->
++    <string name="camera_mode_high_speed">120 FPS</string>
++    <string name="high_speed_realtime">Real time</string>
++    <string name="high_speed_slow">Slow 4x</string>
++    <string name="high_speed_error">High-speed recording failed</string>
++    <string name="high_speed_no_space">Not enough storage</string>
++    <string name="high_speed_encoder_busy">Video encoder is overloaded, recording stopped</string>
+ </resources>

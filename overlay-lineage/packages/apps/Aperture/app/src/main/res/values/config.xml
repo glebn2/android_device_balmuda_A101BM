@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+     SPDX-FileCopyrightText: The LineageOS Project
+     SPDX-License-Identifier: Apache-2.0
+-->
+<resources>
+    <!-- A101BM: 2160p is limited to 30 fps (min frame duration 33 ms for 3840x2160); Aperture offered 60
+         there and recorded about 39 fps with an uneven cadence.
+         1080p 120 fps is not offered in the regular video mode: a regular session gives only 104-111 fps
+         with gaps. True 120 fps comes from the separate "120 FPS" mode (constrained high-speed session). -->
+    <string-array name="config_additionalVideoConfigurations">
+        <item>0</item> <item>uhd</item> <item>-60</item>
+    </string-array>
+</resources>

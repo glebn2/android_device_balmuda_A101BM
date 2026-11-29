@@ -17,5 +17,6 @@ public class PartsApp extends Application {
         super.onCreate();
         GestureController.get(this).start();
         AdbAfterSetup.start(this);
+        GentleCharging.apply(this);
     }
 }

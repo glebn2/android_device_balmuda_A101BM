@@ -373,4 +373,43 @@
 
     <!-- Backlit LCD: dark theme saves no power, so Battery Saver does not force it -->
     <bool name="config_batterySaver_full_enableNightMode">false</bool>
+
+    <!-- Night Light: a black-body curve instead of the AOSP quadratic fit. Quadratics fitted to Tanner Helland
+         sRGB at 1200–4082 K, B pinned to 0 at 1200 K, G and B >= 0 over the whole range:
+         1200 K → G 0.35 B 0.00 (ember), 1800 K → G 0.49 B 0.10, 2850 K → G 0.68 B 0.34, 4082 K → G 0.81 B 0.73.
+         The curve is warmer than stock, so the default 3300 K matches the old 2850 K (G 0.74 B 0.48 vs 0.75/0.51).
+         ColorDisplayService does not clamp the coefficients: keep them non-negative on [Min, Max]. -->
+    <integer name="config_nightDisplayColorTemperatureMin">1200</integer>
+    <integer name="config_nightDisplayColorTemperatureDefault">3300</integer>
+    <string-array name="config_nightDisplayColorTemperatureCoefficients">
+        <item>0.0</item>
+        <item>0.0</item>
+        <item>1.0</item>
+        <item>-0.0000000322487234122</item>
+        <item>0.000328702434698</item>
+        <item>0.00295344022805</item>
+        <item>0.0000000396600256554</item>
+        <item>0.0000448271368781</item>
+        <item>-0.110903001197</item>
+    </string-array>
+    <string-array name="config_nightDisplayColorTemperatureCoefficientsNative">
+        <item>0.0</item>
+        <item>0.0</item>
+        <item>1.0</item>
+        <item>-0.0000000322487234122</item>
+        <item>0.000328702434698</item>
+        <item>0.00295344022805</item>
+        <item>0.0000000396600256554</item>
+        <item>0.0000448271368781</item>
+        <item>-0.110903001197</item>
+    </string-array>
+
+    <!-- Camera apps (GCam based, targetSdk 30+) cannot see Glimpse because of package visibility: resolveActivity
+         for com.android.camera.action.REVIEW returns null and a tap on the thumbnail does nothing.
+         The first two items are from AOSP: the overlay replaces the whole array. -->
+    <string-array name="config_forceQueryablePackages" translatable="false">
+        <item>com.android.settings</item>
+        <item>com.android.providers.settings</item>
+        <item>org.lineageos.glimpse</item>
+    </string-array>
 </resources>

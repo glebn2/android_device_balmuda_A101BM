@@ -1,0 +1,212 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: glebn2 <40612835+glebn2@users.noreply.github.com>
+Date: Sun, 25 Oct 2026 12:00:00 +0300
+Subject: [PATCH] Graphics driver: per-app Vulkan-only updatable driver
+
+Allow the updatable graphics driver (ro.gfx.driver.0) to be used for Vulkan
+only, per app from Developer options > Graphics Driver Preferences. BALMUDA
+Phone ships Turnip (Mesa) this way: OpenGL ES always stays on the stock
+Adreno driver, and apps not opted in use the stock Vulkan driver.
+---
+ libs/graphicsenv/GraphicsEnv.cpp              | 27 ++++++++++++++
+ .../include/graphicsenv/GraphicsEnv.h         |  6 ++++
+ opengl/libs/EGL/Loader.cpp                    |  8 ++---
+ vulkan/libvulkan/driver.cpp                   | 35 +++++++++++++------
+ 4 files changed, 62 insertions(+), 14 deletions(-)
+
+diff --git a/libs/graphicsenv/GraphicsEnv.cpp b/libs/graphicsenv/GraphicsEnv.cpp
+index 26a3c4a..7da3cbe 100644
+--- a/libs/graphicsenv/GraphicsEnv.cpp
++++ b/libs/graphicsenv/GraphicsEnv.cpp
+@@ -235,6 +235,13 @@ bool GraphicsEnv::isDebuggable() {
+ 
+ void GraphicsEnv::setDriverPathAndSphalLibraries(const std::string& path,
+                                                  const std::string& sphalLibraries) {
++    setDriverPathAndSphalLibraries(path, sphalLibraries, false);
++}
++
++void GraphicsEnv::setDriverPathAndSphalLibraries(const std::string& path,
++                                                 const std::string& sphalLibraries,
++                                                 bool vulkanOnly) {
++    std::lock_guard<std::mutex> lock(mNamespaceMutex);
+     if (!mDriverPath.empty() || !mSphalLibraries.empty()) {
+         ALOGV("ignoring attempt to change driver path from '%s' to '%s' or change sphal libraries "
+               "from '%s' to '%s'",
+@@ -245,6 +252,7 @@ void GraphicsEnv::setDriverPathAndSphalLibraries(const std::string& path,
+           sphalLibraries.c_str());
+     mDriverPath = path;
+     mSphalLibraries = sphalLibraries;
++    mDriverVulkanOnly = vulkanOnly;
+ }
+ 
+ // Return true if all the required libraries from vndk and sphal namespace are
+@@ -291,8 +299,23 @@ bool GraphicsEnv::linkDriverNamespaceLocked(android_namespace_t* destNamespace,
+ }
+ 
+ android_namespace_t* GraphicsEnv::getDriverNamespace() {
++    return getDriverNamespace(nullptr);
++}
++
++android_namespace_t* GraphicsEnv::getDriverNamespace(bool* vulkanOnly) {
+     std::lock_guard<std::mutex> lock(mNamespaceMutex);
++    if (vulkanOnly) {
++        *vulkanOnly = mDriverVulkanOnly;
++    }
++    return getDriverNamespaceLocked();
++}
++
++android_namespace_t* GraphicsEnv::getEglDriverNamespace() {
++    std::lock_guard<std::mutex> lock(mNamespaceMutex);
++    return mDriverVulkanOnly ? nullptr : getDriverNamespaceLocked();
++}
+ 
++android_namespace_t* GraphicsEnv::getDriverNamespaceLocked() {
+     if (mDriverNamespace) {
+         return mDriverNamespace;
+     }
+@@ -335,6 +358,10 @@ android_namespace_t* GraphicsEnv::getDriverNamespace() {
+                                                 nullptr, // permitted_when_isolated_path
+                                                 nullptr);
+ 
++    if (mDriverVulkanOnly && !mDriverNamespace) {
++        ALOGE("Could not create the Turnip Vulkan driver namespace");
++        return nullptr;
++    }
+     if (!linkDriverNamespaceLocked(mDriverNamespace, vndkNamespace, mSphalLibraries)) {
+         mDriverNamespace = nullptr;
+     }
+diff --git a/libs/graphicsenv/include/graphicsenv/GraphicsEnv.h b/libs/graphicsenv/include/graphicsenv/GraphicsEnv.h
+index 64f2667..d1c3776 100644
+--- a/libs/graphicsenv/include/graphicsenv/GraphicsEnv.h
++++ b/libs/graphicsenv/include/graphicsenv/GraphicsEnv.h
+@@ -62,8 +62,12 @@ public:
+     // graphics drivers. The string is a list of libraries separated by ':',
+     // which is required by android_link_namespaces.
+     void setDriverPathAndSphalLibraries(const std::string& path, const std::string& sphalLibraries);
++    void setDriverPathAndSphalLibraries(const std::string& path,
++                                        const std::string& sphalLibraries, bool vulkanOnly);
+     // Get the updatable driver namespace.
+     android_namespace_t* getDriverNamespace();
++    android_namespace_t* getDriverNamespace(bool* vulkanOnly);
++    android_namespace_t* getEglDriverNamespace();
+     std::string getDriverPath() const;
+ 
+     /*
+@@ -151,6 +155,7 @@ public:
+     const std::string& getDebugLayersGLES();
+ 
+ private:
++    android_namespace_t* getDriverNamespaceLocked();
+     // Link updatable driver namespace with llndk and vndk-sp libs.
+     bool linkDriverNamespaceLocked(android_namespace_t* destNamespace,
+                                    android_namespace_t* vndkNamespace,
+@@ -172,6 +177,7 @@ private:
+     std::string mDriverPath;
+     // Path to additional sphal libs linked to updatable driver namespace.
+     std::string mSphalLibraries;
++    bool mDriverVulkanOnly = false; // Protected by mNamespaceMutex.
+     // Updatable driver namespace.
+     android_namespace_t* mDriverNamespace = nullptr;
+ 
+diff --git a/opengl/libs/EGL/Loader.cpp b/opengl/libs/EGL/Loader.cpp
+index f4f32ba..5a7b917 100644
+--- a/opengl/libs/EGL/Loader.cpp
++++ b/opengl/libs/EGL/Loader.cpp
+@@ -207,7 +207,7 @@ static bool should_unload_system_driver(egl_connection_t* cnx) {
+     }
+ 
+     // Return true if updated driver namespace is set.
+-    ns = android::GraphicsEnv::getInstance().getDriverNamespace();
++    ns = android::GraphicsEnv::getInstance().getEglDriverNamespace();
+     if (ns) {
+         return true;
+     }
+@@ -293,10 +293,10 @@ void* Loader::open(egl_connection_t* cnx) {
+         hnd = attempt_to_load_updated_driver(cnx);
+ 
+         // If updated driver apk is set but fail to load, abort here.
+-        LOG_ALWAYS_FATAL_IF(android::GraphicsEnv::getInstance().getDriverNamespace() && !hnd,
++        LOG_ALWAYS_FATAL_IF(android::GraphicsEnv::getInstance().getEglDriverNamespace() && !hnd,
+                             "couldn't find an OpenGL ES implementation from %s",
+                             android::GraphicsEnv::getInstance().getDriverPath().c_str());
+-        if (android::GraphicsEnv::getInstance().getDriverNamespace() != nullptr) {
++        if (android::GraphicsEnv::getInstance().getEglDriverNamespace() != nullptr) {
+             cnx->driverInUpdatableApkLoaded = true;
+         }
+     }
+@@ -691,7 +691,7 @@ void Loader::attempt_to_init_angle_backend(void* dso, egl_connection_t* cnx) {
+ Loader::driver_t* Loader::attempt_to_load_updated_driver(egl_connection_t* cnx) {
+     ATRACE_CALL();
+ 
+-    android_namespace_t* ns = android::GraphicsEnv::getInstance().getDriverNamespace();
++    android_namespace_t* ns = android::GraphicsEnv::getInstance().getEglDriverNamespace();
+     if (!ns) {
+         return nullptr;
+     }
+diff --git a/vulkan/libvulkan/driver.cpp b/vulkan/libvulkan/driver.cpp
+index 4d3b92c..4ff38e6 100644
+--- a/vulkan/libvulkan/driver.cpp
++++ b/vulkan/libvulkan/driver.cpp
+@@ -152,16 +152,21 @@ constexpr char RO_VULKAN_APEX_PROPERTY[] = "ro.vulkan.apex";
+ //   HWVULKAN_HARDWARE_MODULE_ID in the library.
+ int LoadDriver(android_namespace_t* library_namespace,
+                const char* ns_name,
+-               const hwvulkan_module_t** module) {
++               const hwvulkan_module_t** module,
++               const char* library_override = nullptr) {
+     ATRACE_CALL();
+ 
+     void* so = nullptr;
+     for (auto key : HAL_SUBNAME_KEY_PROPERTIES) {
+-        std::string lib_name = android::base::GetProperty(key, "");
+-        if (lib_name.empty())
+-            continue;
+-
+-        lib_name = "vulkan." + lib_name + ".so";
++        std::string lib_name;
++        if (library_override) {
++            lib_name = library_override;
++        } else {
++            const auto suffix = android::base::GetProperty(key, "");
++            if (suffix.empty())
++                continue;
++            lib_name = "vulkan." + suffix + ".so";
++        }
+         if (library_namespace) {
+             // load updated driver
+             const android_dlextinfo dlextinfo = {
+@@ -177,7 +182,7 @@ int LoadDriver(android_namespace_t* library_namespace,
+             // load built-in driver
+             so = android_load_sphal_library(lib_name.c_str(), LIB_DL_FLAGS);
+         }
+-        if (so)
++        if (so || library_override)
+             break;
+     }
+     if (!so)
+@@ -224,12 +229,22 @@ int LoadBuiltinDriver(const hwvulkan_module_t** module) {
+ int LoadUpdatedDriver(const hwvulkan_module_t** module) {
+     ATRACE_CALL();
+ 
+-    auto ns = android::GraphicsEnv::getInstance().getDriverNamespace();
+-    if (!ns)
++    bool vulkan_only = false;
++    auto ns = android::GraphicsEnv::getInstance().getDriverNamespace(&vulkan_only);
++    if (!ns) {
++        if (vulkan_only) {
++            ALOGW("No Turnip Vulkan namespace, using the built-in driver");
++        }
+         return -ENOENT;
++    }
+     android::GraphicsEnv::getInstance().setDriverToLoad(
+         android::GpuStatsInfo::Driver::VULKAN_UPDATED);
+-    int result = LoadDriver(ns, "updatable gfx driver", module);
++    int result = LoadDriver(ns, "updatable gfx driver", module,
++                            vulkan_only ? "libvulkan_freedreno.so" : nullptr);
++    if (result != 0 && vulkan_only) {
++        ALOGW("Turnip Vulkan HAL failed to load (%d), using the built-in driver", result);
++        return -ENOENT;
++    }
+     if (result != 0) {
+         LOG_ALWAYS_FATAL(
+             "couldn't find an updated Vulkan implementation from %s",

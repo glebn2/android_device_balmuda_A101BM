@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- BALMUDA Phone: expose Battery Care on the Battery page. -->
+    <bool name="config_balmuda_gentle_charging">true</bool>
+</resources>

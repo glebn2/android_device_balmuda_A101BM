@@ -68,8 +68,7 @@ BOARD_KERNEL_CMDLINE := \
     msm_rtb.filter=0x237 \
     service_locator.enable=1 \
     swiotlb=2048 \
-    video=vfb:640x400,bpp=32,memsize=3072000 \
-    androidboot.selinux=permissive
+    video=vfb:640x400,bpp=32,memsize=3072000
 BOARD_MKBOOTIMG_ARGS += --header_version $(BOARD_BOOT_HEADER_VERSION)
 BOARD_MKBOOTIMG_ARGS += --kernel_offset 0x00008000 --ramdisk_offset 0x01000000
 BOARD_MKBOOTIMG_ARGS += --tags_offset 0x00000100 --dtb_offset 0x01f00000
@@ -182,6 +181,10 @@ VENDOR_SECURITY_PATCH := 2023-09-01
 # SEPolicy
 include device/qcom/sepolicy_vndr/SEPolicy.mk
 BOARD_VENDOR_SEPOLICY_DIRS += $(DEVICE_PATH)/sepolicy/vendor
+BOARD_VENDOR_SEPOLICY_DIRS += $(DEVICE_PATH)/sepolicy/kyocera
+# A17 dropped /dev/ion and its rules; our kernel and blobs still use ION. Power HAL is libperfmgr.
+include device/lineage/sepolicy/libion/sepolicy.mk
+include device/lineage/sepolicy/libperfmgr/sepolicy.mk
 
 # Verified Boot (test keys, verification disabled)
 BOARD_AVB_ENABLE := true

@@ -1,0 +1,54 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: glebn2 <40612835+glebn2@users.noreply.github.com>
+Date: Sun, 25 Oct 2026 12:00:00 +0300
+Subject: [PATCH] PhoneWindowManager: wake gesture haptic only on a real wake
+
+The "Wake Up" haptic was played before asking PowerManager to wake. With
+pocket protection the wake may still be dropped, so the phone vibrated in a
+pocket with the screen off. Arm the haptic on the gesture and play it in
+startedWakingUp() for a gesture wake that follows within 1.5 s.
+---
+ .../server/policy/PhoneWindowManager.java        | 16 +++++++++++++++-
+ 1 file changed, 15 insertions(+), 1 deletion(-)
+
+diff --git a/services/core/java/com/android/server/policy/PhoneWindowManager.java b/services/core/java/com/android/server/policy/PhoneWindowManager.java
+index c7fb118..a86c64f 100644
+--- a/services/core/java/com/android/server/policy/PhoneWindowManager.java
++++ b/services/core/java/com/android/server/policy/PhoneWindowManager.java
+@@ -1074,6 +1074,10 @@ public class PhoneWindowManager implements WindowManagerPolicy {
+         }
+     }
+ 
++    // BALMUDA Phone: lift-to-wake haptic: armed by the wake gesture, played in startedWakingUp().
++    private static final long WAKE_GESTURE_HAPTIC_WINDOW_MS = 1500;
++    private volatile long mWakeGestureHapticDeadline;
++
+     class MyWakeGestureListener extends WakeGestureListener {
+         MyWakeGestureListener(Context context, Handler handler) {
+             super(context, handler);
+@@ -1083,7 +1087,9 @@ public class PhoneWindowManager implements WindowManagerPolicy {
+         public void onWakeUp() {
+             synchronized (mLock) {
+                 if (shouldEnableWakeGestureLp()) {
+-                    performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY, "Wake Up");
++                    // BALMUDA Phone: the wake may still be dropped by pocket protection.
++                    mWakeGestureHapticDeadline =
++                            SystemClock.uptimeMillis() + WAKE_GESTURE_HAPTIC_WINDOW_MS;
+                     mWindowWakeUpPolicy.wakeUpFromWakeGesture();
+                 }
+             }
+@@ -6212,6 +6218,14 @@ public class PhoneWindowManager implements WindowManagerPolicy {
+ 
+         EventLogTags.writeScreenToggled(1);
+ 
++        // BALMUDA Phone: lift-to-wake haptic only for a wake that really happens.
++        final long hapticDeadline = mWakeGestureHapticDeadline;
++        mWakeGestureHapticDeadline = 0;
++        if (pmWakeReason == PowerManager.WAKE_REASON_GESTURE && hapticDeadline != 0
++                && SystemClock.uptimeMillis() <= hapticDeadline) {
++            performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY, "Wake Up");
++        }
++
+         mIsGoingToSleep = false;
+         setPendingWakingUpGroup(displayGroupId);
+         mDefaultDisplayPolicy.setAwake(true);

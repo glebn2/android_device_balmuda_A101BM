@@ -1,0 +1,219 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: glebn2 <40612835+glebn2@users.noreply.github.com>
+Date: Sun, 25 Oct 2026 12:00:00 +0300
+Subject: [PATCH] Charging control: bounded holds
+
+Hold the charge with the charger still powering the phone, and resume
+charging if the battery has to supplement a weak source during a hold.
+---
+ .../health/ChargingControlController.java     | 51 +++++++++++++++++--
+ .../internal/health/ccprovider/Toggle.java    | 18 +++++--
+ 2 files changed, 61 insertions(+), 8 deletions(-)
+
+diff --git a/lineage/lib/main/java/org/lineageos/platform/internal/health/ChargingControlController.java b/lineage/lib/main/java/org/lineageos/platform/internal/health/ChargingControlController.java
+index b6a99ef..ba4a393 100644
+--- a/lineage/lib/main/java/org/lineageos/platform/internal/health/ChargingControlController.java
++++ b/lineage/lib/main/java/org/lineageos/platform/internal/health/ChargingControlController.java
+@@ -45,6 +45,13 @@ public class ChargingControlController extends LineageHealthFeature {
+     private ChargingControlNotification mChargingNotification;
+     private LineageHealthBatteryBroadcastReceiver mBattReceiver;
+     private BroadcastReceiver mAlarmBroadcastReceiver;
++    private final Handler mChargingControlHandler;
++    private long mResumeAlarmTime;
++    private final AlarmManager.OnAlarmListener mResumeAlarm = () -> {
++        mResumeAlarmTime = 0;
++        updateBatteryInfo();
++        updateChargeControl();
++    };
+     private boolean mIsEnabled = false;
+ 
+     // Defaults
+@@ -79,6 +86,7 @@ public class ChargingControlController extends LineageHealthFeature {
+ 
+     public ChargingControlController(Context context, Handler handler) {
+         super(context, handler);
++        mChargingControlHandler = handler;
+ 
+         mContentResolver = mContext.getContentResolver();
+         mChargingControl = IChargingControl.Stub.asInterface(
+@@ -245,6 +253,8 @@ public class ChargingControlController extends LineageHealthFeature {
+ 
+         if (mCurrentProvider.requiresBatteryLevelMonitoring()) {
+             mIsPowerConnected = true;
++        } else if (mCurrentProvider == mToggle) {
++            mIsPowerConnected = battPlugged != 0;
+         } else {
+             mIsPowerConnected =
+                     battPlugged != 0 || (battStatus != BatteryManager.BATTERY_STATUS_DISCHARGING &&
+@@ -301,6 +311,7 @@ public class ChargingControlController extends LineageHealthFeature {
+ 
+     protected void setChargingCancelledOnce() {
+         mIsControlCancelledOnce = true;
++        updateResumeAlarm(0);
+ 
+         if (mCurrentProvider.requiresBatteryLevelMonitoring()) {
+             IntentFilter disconnectFilter = new IntentFilter(
+@@ -329,7 +340,7 @@ public class ChargingControlController extends LineageHealthFeature {
+             mContext.unregisterReceiver(mBattReceiver);
+         }
+         IntentFilter battFilter = new IntentFilter(Intent.ACTION_BATTERY_CHANGED);
+-        mContext.registerReceiver(mBattReceiver, battFilter);
++        mContext.registerReceiver(mBattReceiver, battFilter, null, mChargingControlHandler);
+     }
+ 
+     private void onPowerDisconnected() {
+@@ -410,8 +421,29 @@ public class ChargingControlController extends LineageHealthFeature {
+         return new ChargeTime(startTime, targetTime);
+     }
+ 
++    private void updateResumeAlarm(long time) {
++        if (time == mResumeAlarmTime) {
++            return;
++        }
++        AlarmManager alarms = mContext.getSystemService(AlarmManager.class);
++        if (alarms == null) {
++            mCurrentProvider.disable();
++            mChargingNotification.cancel();
++            return;
++        }
++        if (time == 0) {
++            alarms.cancel(mResumeAlarm);
++        } else {
++            // BALMUDA Phone: a steady battery may send no update at the resume time.
++            alarms.setExact(AlarmManager.RTC_WAKEUP, time, TAG,
++                    mResumeAlarm, mChargingControlHandler);
++        }
++        mResumeAlarmTime = time;
++    }
++
+     protected void updateChargeControl() {
+         if (!isEnabled() || mIsControlCancelledOnce || !mIsPowerConnected) {
++            updateResumeAlarm(0);
+             mCurrentProvider.disable();
+             mChargingNotification.cancel();
+             return;
+@@ -420,15 +452,16 @@ public class ChargingControlController extends LineageHealthFeature {
+         int mode = getMode();
+         int limit = getLimit();
+ 
+-        mCurrentProvider.enable();
+-
++        long resumeTime = 0;
+         if (mode == MODE_LIMIT) {
++            mCurrentProvider.enable();
+             if (mCurrentProvider.update(mBatteryPct, limit)) {
+                 mChargingNotification.post(limit, mBatteryPct >= limit);
+             }
+         } else {
+             ChargeTime chargeTime = getChargeTime();
+             if (chargeTime != null) {
++                mCurrentProvider.enable();
+                 if (mCurrentProvider.update(mBatteryPct, chargeTime.getStartTime(),
+                         chargeTime.getTargetTime(), mode)) {
+                     mChargingNotification.post(chargeTime.getTargetTime(),
+@@ -436,8 +469,14 @@ public class ChargingControlController extends LineageHealthFeature {
+                 } else {
+                     mChargingNotification.cancel();
+                 }
++                if (mCurrentProvider == mToggle) {
++                    resumeTime = mToggle.getScheduledResumeTime(chargeTime.getTargetTime());
++                }
++            } else {
++                mCurrentProvider.disable();
+             }
+         }
++        updateResumeAlarm(resumeTime);
+ 
+         if (mode == MODE_AUTO) {
+             if (mAlarmBroadcastReceiver == null) {
+@@ -450,7 +489,8 @@ public class ChargingControlController extends LineageHealthFeature {
+                         updateChargeControl();
+                     }
+                 };
+-                mContext.registerReceiver(mAlarmBroadcastReceiver, alarmChangedFilter);
++                mContext.registerReceiver(mAlarmBroadcastReceiver, alarmChangedFilter,
++                        null, mChargingControlHandler);
+             }
+         } else {
+             if (mAlarmBroadcastReceiver != null) {
+@@ -484,7 +524,8 @@ public class ChargingControlController extends LineageHealthFeature {
+                     mContext.unregisterReceiver(mBattReceiver);
+                 }
+                 IntentFilter battFilter = new IntentFilter(Intent.ACTION_BATTERY_CHANGED);
+-                mContext.registerReceiver(mBattReceiver, battFilter);
++                mContext.registerReceiver(mBattReceiver, battFilter,
++                        null, mChargingControlHandler);
+                 Log.i(TAG, "Enabled charging control, start monitoring battery");
+             } else {
+                 if (mBattReceiver != null) {
+diff --git a/lineage/lib/main/java/org/lineageos/platform/internal/health/ccprovider/Toggle.java b/lineage/lib/main/java/org/lineageos/platform/internal/health/ccprovider/Toggle.java
+index b424e32..98d5bdd 100644
+--- a/lineage/lib/main/java/org/lineageos/platform/internal/health/ccprovider/Toggle.java
++++ b/lineage/lib/main/java/org/lineageos/platform/internal/health/ccprovider/Toggle.java
+@@ -37,6 +37,9 @@ public class Toggle extends ChargingControlProvider {
+     private boolean mIsLimitSet;
+     private long mSavedTargetTime;
+     private long mEstimatedFullTime;
++    // BALMUDA Phone: resume if the battery supplements a weak source during a hold.
++    private static final int SCHEDULE_HOLD_DROP_POINTS = 5;
++    private float mScheduleHoldFloorPct;
+     private chgCtrlStage mStage = chgCtrlStage.STAGE_NONE;
+ 
+     private enum chgCtrlStage {
+@@ -123,7 +126,8 @@ public class Toggle extends ChargingControlProvider {
+ 
+         IntentFilter ifilter = new IntentFilter(Intent.ACTION_BATTERY_CHANGED);
+         Intent batteryStatus = mContext.registerReceiver(null, ifilter, Context.RECEIVER_EXPORTED);
+-        boolean plugged = batteryStatus.getIntExtra(BatteryManager.EXTRA_PLUGGED, -1) != 0;
++        boolean plugged = batteryStatus != null
++                && batteryStatus.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) != 0;
+ 
+         if (startTime > currentTime && stage != chgCtrlStage.STAGE_CONTINUE) {
+             // Not yet entering user configured time frame
+@@ -141,7 +145,9 @@ public class Toggle extends ChargingControlProvider {
+                 mContext.getSystemService(
+                         BatteryStatsManager.class)).getBatteryUsageStats();
+         long remaining = batteryUsageStats.getChargeTimeRemainingMs();
+-        remaining += mChargingTimeMargin;
++        if (remaining >= 0) {
++            remaining += mChargingTimeMargin;
++        }
+         Log.i(TAG, "Current estimated time to full: " + msToHMSString(remaining));
+ 
+         long deltaTime = targetTime - currentTime;
+@@ -155,6 +161,7 @@ public class Toggle extends ChargingControlProvider {
+                 } else if (deltaTime > remaining) {
+                     // NONE/INITIAL -> WAITING: battery level >= 80% && Have enough time waiting
+                     mEstimatedFullTime = remaining;
++                    mScheduleHoldFloorPct = batteryPct - SCHEDULE_HOLD_DROP_POINTS;
+                     return chgCtrlStage.STAGE_WAITING;
+                 } else {
+                     // NONE/INITIAL -> CONTINUE: battery level >= 80% && Not enough time waiting
+@@ -162,7 +169,7 @@ public class Toggle extends ChargingControlProvider {
+                 }
+             }
+             case STAGE_WAITING -> {
+-                if (deltaTime <= mEstimatedFullTime) {
++                if (batteryPct <= mScheduleHoldFloorPct || deltaTime <= mEstimatedFullTime) {
+                     return chgCtrlStage.STAGE_CONTINUE;
+                 } else {
+                     return chgCtrlStage.STAGE_WAITING;
+@@ -196,6 +203,10 @@ public class Toggle extends ChargingControlProvider {
+         return onStage(mStage);
+     }
+ 
++    public long getScheduledResumeTime(long targetTime) {
++        return mStage == chgCtrlStage.STAGE_WAITING ? targetTime - mEstimatedFullTime : 0;
++    }
++
+     private boolean setChargingEnabled(boolean enabled) {
+         try {
+             if (mToggleSetAlways) {
+@@ -227,6 +238,7 @@ public class Toggle extends ChargingControlProvider {
+             mIsLimitSet = false;
+             mSavedTargetTime = 0;
+             mEstimatedFullTime = 0;
++            mScheduleHoldFloorPct = 0;
+             mStage = chgCtrlStage.STAGE_NONE;
+         } catch (Exception e) {
+             Log.e(TAG, "Failed to set charging enabled", e);

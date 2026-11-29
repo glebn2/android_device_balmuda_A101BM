@@ -1,0 +1,25 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: glebn2 <40612835+glebn2@users.noreply.github.com>
+Date: Sun, 25 Oct 2026 12:00:00 +0300
+Subject: [PATCH] BatteryLights: keep the light on at full charge by default
+
+BALMUDA Phone keeps its LED green while plugged in at 100 %. Default
+battery_light_full_charge_disabled to off; the user can still turn the
+light off at full charge. A notification light is still shown over it.
+---
+ .../lineageos/internal/notification/LineageBatteryLights.java   | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/sdk/src/java/org/lineageos/internal/notification/LineageBatteryLights.java b/sdk/src/java/org/lineageos/internal/notification/LineageBatteryLights.java
+index 5118b3a..4e7decf 100644
+--- a/sdk/src/java/org/lineageos/internal/notification/LineageBatteryLights.java
++++ b/sdk/src/java/org/lineageos/internal/notification/LineageBatteryLights.java
+@@ -264,7 +264,7 @@ public final class LineageBatteryLights {
+             // Battery light disabled if fully charged
+             mLightFullChargeDisabled = LineageSettings.System.getIntForUser(resolver,
+                     LineageSettings.System.BATTERY_LIGHT_FULL_CHARGE_DISABLED,
+-                    1, UserHandle.USER_CURRENT) != 0;
++                    0, UserHandle.USER_CURRENT) != 0;
+ 
+             // Low battery pulse
+             mLedPulseEnabled = LineageSettings.System.getIntForUser(resolver,

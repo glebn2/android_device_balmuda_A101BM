@@ -1,0 +1,17 @@
+# Kyocera touch controller: gesture mode is written by the power HAL (double tap to wake)
+genfscon sysfs /devices/platform/soc/984000.i2c/i2c-1/1-0041/kctp_gesture_mode u:object_r:sysfs_kc_gesture:s0
+genfscon sysfs /devices/virtual/kcdisp/kcdisp/easywake_mode u:object_r:sysfs_kc_gesture:s0
+# Wakeup sources read by system_suspend
+genfscon sysfs /devices/platform/soc/984000.i2c/i2c-1/1-0041/wakeup u:object_r:sysfs_wakeup:s0
+genfscon sysfs /devices/platform/soc/c440000.qcom,spmi/spmi-0/spmi0-02/c440000.qcom,spmi:qcom,pm7250b@2:oem_hkadc/power_supply/hkadc/wakeup u:object_r:sysfs_wakeup:s0
+# Kyocera eOS firmware download node (chown/chmod in rc)
+genfscon sysfs /kernel/eos_if u:object_r:sysfs_kc_eos:s0
+genfscon sysfs /devices/platform/soc/880000.i2c/i2c-0/0-0041/wakeup u:object_r:sysfs_wakeup:s0
+genfscon sysfs /devices/platform/soc/c440000.qcom,spmi/spmi-0/spmi0-02/c440000.qcom,spmi:qcom,pm7250b@2:oem_wireless_charger/power_supply/wireless/wakeup u:object_r:sysfs_wakeup:s0
+genfscon sysfs /devices/platform/soc/soc:qcom,msm-audio-apr/soc:qcom,msm-audio-apr:qcom,q6core-audio/soc:qcom,msm-audio-apr:qcom,q6core-audio:bolero-cdc/wcd938x-codec/wakeup u:object_r:sysfs_wakeup:s0
+genfscon sysfs /devices/platform/soc/98c000.i2c/i2c-2/2-0043/wakeup u:object_r:sysfs_wakeup:s0
+genfscon sysfs /devices/platform/soc/98c000.i2c/i2c-2/2-0028/wakeup u:object_r:sysfs_wakeup:s0
+genfscon sysfs /devices/platform/soc/988000.spi/spi_master/spi1/spi1.0/wakeup u:object_r:sysfs_wakeup:s0
+genfscon sysfs /devices/platform/soc/880000.i2c/i2c-0/0-0046/wakeup u:object_r:sysfs_wakeup:s0
+genfscon sysfs /devices/platform/soc/0.egistec_fp/wakeup u:object_r:sysfs_wakeup:s0
+genfscon sysfs /devices/platform/soc/c440000.qcom,spmi/spmi-0/spmi0-02/c440000.qcom,spmi:qcom,pm7250b@2:qpnp,qg/power_supply/bms/battery_care_mode u:object_r:vendor_sysfs_balmuda_batt_care:s0
