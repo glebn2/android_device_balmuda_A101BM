@@ -1,0 +1,574 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: glebn2 <40612835+glebn2@users.noreply.github.com>
+Date: Sun, 25 Oct 2026 12:00:00 +0300
+Subject: [PATCH] Display: Increase maximum brightness switch
+
+The BALMUDA Phone backlight is driven 1:1 up to 4095, while the panel is
+calibrated for 3350. By default the framework keeps the old 3350 ceiling;
+the switch in Display settings allows the full range (about +22 %), within
+the manufacturer's backlight current limit.
+---
+ core/java/android/provider/Settings.java      |   5 +
+ core/res/res/values/config.xml                |   2 +
+ core/res/res/values/symbols.xml               |   3 +-
+ .../validators/SecureSettingsValidators.java  |   1 +
+ .../android/provider/SettingsBackupTest.java  |   1 +
+ .../server/display/BalmudaBacklightRange.java | 131 ++++++++++++++++++
+ .../server/display/DisplayBlanker.java        |   5 +
+ .../android/server/display/DisplayDevice.java |   7 +
+ .../server/display/DisplayManagerService.java |  22 ++-
+ .../display/DisplayPowerController.java       |  22 +++
+ .../server/display/DisplayPowerState.java     |  37 ++++-
+ .../server/display/LocalDisplayAdapter.java   |  24 +++-
+ 12 files changed, 247 insertions(+), 13 deletions(-)
+ create mode 100644 services/core/java/com/android/server/display/BalmudaBacklightRange.java
+
+diff --git a/core/java/android/provider/Settings.java b/core/java/android/provider/Settings.java
+index ac58007..f4298f1 100644
+--- a/core/java/android/provider/Settings.java
++++ b/core/java/android/provider/Settings.java
+@@ -10923,6 +10923,11 @@ public final class Settings {
+         @Readable
+         public static final String DOZE_PICK_UP_GESTURE = "doze_pulse_on_pick_up";
+ 
++        /** BALMUDA Phone: opt in to the extended screen backlight range.
++         * @hide
++         */
++        public static final String BALMUDA_INCREASE_MAX_BRIGHTNESS = "balmuda_increase_max_brightness";
++
+         /**
+          * Whether the device should pulse on long press gesture.
+          * @hide
+diff --git a/core/res/res/values/config.xml b/core/res/res/values/config.xml
+index a19202f..3830a96 100644
+--- a/core/res/res/values/config.xml
++++ b/core/res/res/values/config.xml
+@@ -8074,4 +8074,6 @@
+ 
+     <!-- Whether to explicitly disable the Video capability over IWLAN when Wi-Fi Calling is turned off. -->
+     <bool name="config_disable_video_capability_when_wfc_off">false</bool>
++    <!-- BALMUDA Phone: 0 = disabled, 1 = separate operations, 2 = fused. -->
++    <integer name="config_balmudaBacklightLegacyQuantizer">0</integer>
+ </resources>
+diff --git a/core/res/res/values/symbols.xml b/core/res/res/values/symbols.xml
+index f20a2b6..437c52f 100644
+--- a/core/res/res/values/symbols.xml
++++ b/core/res/res/values/symbols.xml
+@@ -6626,4 +6626,5 @@
+   <java-symbol type="drawable" name="ic_cross_device_sync_airplane" />
+   <!-- Disable the Video Capability over IWLAN when Wi-Fi Calling is turned off  -->
+   <java-symbol type="bool" name="config_disable_video_capability_when_wfc_off" />
+-  </resources>
++      <java-symbol type="integer" name="config_balmudaBacklightLegacyQuantizer" />
++</resources>
+diff --git a/packages/SettingsProvider/src/android/provider/settings/validators/SecureSettingsValidators.java b/packages/SettingsProvider/src/android/provider/settings/validators/SecureSettingsValidators.java
+index e2dffdf..ccff6fc 100644
+--- a/packages/SettingsProvider/src/android/provider/settings/validators/SecureSettingsValidators.java
++++ b/packages/SettingsProvider/src/android/provider/settings/validators/SecureSettingsValidators.java
+@@ -206,6 +206,7 @@ public class SecureSettingsValidators {
+         VALIDATORS.put(Secure.DOZE_ALWAYS_ON_INACTIVITY_DETECTION, BOOLEAN_VALIDATOR);
+         VALIDATORS.put(Secure.DOZE_ALWAYS_ON_WALLPAPER_ENABLED, BOOLEAN_VALIDATOR);
+         VALIDATORS.put(Secure.DOZE_PICK_UP_GESTURE, BOOLEAN_VALIDATOR);
++        VALIDATORS.put(Secure.BALMUDA_INCREASE_MAX_BRIGHTNESS, BOOLEAN_VALIDATOR);
+         VALIDATORS.put(Secure.DOZE_DOUBLE_TAP_GESTURE, BOOLEAN_VALIDATOR);
+         VALIDATORS.put(Secure.DOZE_TAP_SCREEN_GESTURE, BOOLEAN_VALIDATOR);
+         VALIDATORS.put(Secure.DOZE_WAKE_LOCK_SCREEN_GESTURE, BOOLEAN_VALIDATOR);
+diff --git a/packages/SettingsProvider/test/src/android/provider/SettingsBackupTest.java b/packages/SettingsProvider/test/src/android/provider/SettingsBackupTest.java
+index d1bceb7..27f48f0 100644
+--- a/packages/SettingsProvider/test/src/android/provider/SettingsBackupTest.java
++++ b/packages/SettingsProvider/test/src/android/provider/SettingsBackupTest.java
+@@ -652,6 +652,7 @@ public class SettingsBackupTest {
+                  Settings.Secure.ALWAYS_ON_VPN_LOCKDOWN_WHITELIST,
+                  Settings.Secure.BALMUDA_INSTANT_LOCKSCREEN_WAKE,
+                  Settings.Secure.ANDROID_ID,
++                 Settings.Secure.BALMUDA_INCREASE_MAX_BRIGHTNESS,
+                  Settings.Secure.ANR_SHOW_BACKGROUND,
+                  Settings.Secure.ASSISTANT,
+                  Settings.Secure.ASSIST_DISCLOSURE_ENABLED,
+diff --git a/services/core/java/com/android/server/display/BalmudaBacklightRange.java b/services/core/java/com/android/server/display/BalmudaBacklightRange.java
+new file mode 100644
+index 0000000..de0a8b7
+--- /dev/null
++++ b/services/core/java/com/android/server/display/BalmudaBacklightRange.java
+@@ -0,0 +1,131 @@
++/*
++ * SPDX-License-Identifier: Apache-2.0
++ */
++package com.android.server.display;
++
++import android.content.BroadcastReceiver;
++import android.content.Context;
++import android.content.Intent;
++import android.content.IntentFilter;
++import android.database.ContentObserver;
++import android.os.BatteryManager;
++import android.os.Handler;
++import android.os.IThermalEventListener;
++import android.os.IThermalService;
++import android.os.RemoteException;
++import android.os.ServiceManager;
++import android.os.Temperature;
++import android.os.UserHandle;
++import android.provider.Settings;
++import android.util.ArrayMap;
++import android.util.Slog;
++
++final class BalmudaBacklightRange {
++    private static final String TAG = "BalmudaBacklightRange";
++    private final Context mContext;
++    private final Handler mHandler;
++    private final Runnable mChanged;
++    private final ContentObserver mSettingObserver;
++    private final ArrayMap<String, Integer> mSkinStatus = new ArrayMap<>();
++    private IThermalService mThermal;
++    private boolean mListening;
++    private boolean mBatteryCool;
++
++    // BALMUDA Phone: observers and eligibility queries run on the display handler.
++    BalmudaBacklightRange(Context context, Handler handler, Runnable changed) {
++        mContext = context;
++        mHandler = handler;
++        mChanged = changed;
++        mSettingObserver = new ContentObserver(handler) {
++            @Override
++            public void onChange(boolean selfChange) {
++                mChanged.run();
++            }
++        };
++    }
++
++    private final BroadcastReceiver mBattery = new BroadcastReceiver() {
++        @Override
++        public void onReceive(Context context, Intent intent) {
++            final int temp = intent.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, Integer.MIN_VALUE);
++            final boolean cool = temp != Integer.MIN_VALUE
++                    && (mBatteryCool ? temp < 420 : temp <= 400);
++            if (mBatteryCool != cool) {
++                mBatteryCool = cool;
++                mChanged.run();
++            }
++        }
++    };
++
++    private final IThermalEventListener mSkin = new IThermalEventListener.Stub() {
++        @Override
++        public void notifyThrottling(Temperature temp) {
++            mHandler.post(() -> {
++                if (mListening) {
++                    mSkinStatus.put(temp.getName(), temp.getStatus());
++                    mChanged.run();
++                }
++            });
++        }
++    };
++
++    void start() {
++        mContext.getContentResolver().registerContentObserver(
++                Settings.Secure.getUriFor(Settings.Secure.BALMUDA_INCREASE_MAX_BRIGHTNESS),
++                false, mSettingObserver, UserHandle.USER_ALL);
++        mContext.registerReceiver(mBattery, new IntentFilter(Intent.ACTION_BATTERY_CHANGED),
++                null, mHandler);
++        mThermal = IThermalService.Stub.asInterface(
++                ServiceManager.getService(Context.THERMAL_SERVICE));
++        if (mThermal != null) {
++            try {
++                mListening = mThermal.registerThermalEventListenerWithType(
++                        mSkin, Temperature.TYPE_SKIN);
++            } catch (RemoteException e) {
++                Slog.w(TAG, "Could not observe skin thermal status", e);
++            }
++        }
++    }
++
++    void stop() {
++        mContext.getContentResolver().unregisterContentObserver(mSettingObserver);
++        mContext.unregisterReceiver(mBattery);
++        if (mListening) {
++            mListening = false;
++            try {
++                mThermal.unregisterThermalEventListener(mSkin);
++            } catch (RemoteException e) {
++                Slog.w(TAG, "Could not unregister skin observer", e);
++            }
++        }
++    }
++
++    boolean isCool() {
++        if (!mBatteryCool || !mListening || mSkinStatus.isEmpty()) {
++            return false;
++        }
++        for (int i = 0; i < mSkinStatus.size(); i++) {
++            if (mSkinStatus.valueAt(i) != Temperature.THROTTLING_NONE) {
++                return false;
++            }
++        }
++        return true;
++    }
++
++    static float encode(float backlight, boolean boost, int quantizer) {
++        if (quantizer == 0 || !(backlight >= 0.0f && backlight <= 1.0f)) {
++            return backlight; // Preserve the OFF and invalid sentinels.
++        }
++        // BALMUDA Phone: quantize with the old QTI range before encoding the raw step.
++        float legacy = quantizer == 2 ? Math.fma(backlight, 3349.0f, 1.0f)
++                : (backlight * 3349.0f) + 1.0f;
++        if (boost && backlight == 1.0f) {
++            return 1.0f;
++        }
++        if (boost && backlight > 0.80f) {
++            legacy += 745.0f * ((backlight - 0.80f) / 0.20f);
++        }
++        final int raw = Math.min(4095, (int) legacy);
++        return raw == 4095 ? 1.0f : (raw - 0.5f) / 4094.0f;
++    }
++}
+diff --git a/services/core/java/com/android/server/display/DisplayBlanker.java b/services/core/java/com/android/server/display/DisplayBlanker.java
+index 8de49af..a078120 100644
+--- a/services/core/java/com/android/server/display/DisplayBlanker.java
++++ b/services/core/java/com/android/server/display/DisplayBlanker.java
+@@ -24,4 +24,9 @@ public interface DisplayBlanker {
+      * Requests the specified display state and brightness levels for the specified displayId.
+      */
+     void requestDisplayState(int displayId, int state, float brightness, float sdrBrightness);
++
++    default void requestDisplayState(int displayId, int state, float brightness,
++            float sdrBrightness, boolean balmudaBoost) {
++        requestDisplayState(displayId, state, brightness, sdrBrightness);
++    }
+ }
+diff --git a/services/core/java/com/android/server/display/DisplayDevice.java b/services/core/java/com/android/server/display/DisplayDevice.java
+index 5417ad4..dd69ba6 100644
+--- a/services/core/java/com/android/server/display/DisplayDevice.java
++++ b/services/core/java/com/android/server/display/DisplayDevice.java
+@@ -247,6 +247,13 @@ public abstract class DisplayDevice {
+         return null;
+     }
+ 
++    public Runnable requestDisplayStateLocked(int state, float brightnessState,
++            float sdrBrightnessState, @Nullable DisplayOffloadSessionImpl displayOffloadSession,
++            boolean balmudaBoost) {
++        return requestDisplayStateLocked(state, brightnessState, sdrBrightnessState,
++                displayOffloadSession);
++    }
++
+     /**
+      * Sets the display mode specs.
+      *
+diff --git a/services/core/java/com/android/server/display/DisplayManagerService.java b/services/core/java/com/android/server/display/DisplayManagerService.java
+index e2bb199..4c64a84 100644
+--- a/services/core/java/com/android/server/display/DisplayManagerService.java
++++ b/services/core/java/com/android/server/display/DisplayManagerService.java
+@@ -434,6 +434,12 @@ public final class DisplayManagerService extends SystemService {
+         @Override
+         public synchronized void requestDisplayState(int displayId, int state, float brightness,
+                 float sdrBrightness) {
++            requestDisplayState(displayId, state, brightness, sdrBrightness, false);
++        }
++
++        @Override
++        public synchronized void requestDisplayState(int displayId, int state, float brightness,
++                float sdrBrightness, boolean balmudaBoost) {
+             boolean allInactive = true;
+             boolean allOff = true;
+             final boolean stateChanged;
+@@ -464,7 +470,7 @@ public final class DisplayManagerService extends SystemService {
+ 
+             // The order of operations is important for legacy reasons.
+             if (state == Display.STATE_OFF) {
+-                requestDisplayStateInternal(displayId, state, brightness, sdrBrightness);
++                requestDisplayStateInternal(displayId, state, brightness, sdrBrightness, balmudaBoost);
+             }
+ 
+             if (stateChanged) {
+@@ -472,7 +478,7 @@ public final class DisplayManagerService extends SystemService {
+             }
+ 
+             if (state != Display.STATE_OFF) {
+-                requestDisplayStateInternal(displayId, state, brightness, sdrBrightness);
++                requestDisplayStateInternal(displayId, state, brightness, sdrBrightness, balmudaBoost);
+             }
+         }
+     };
+@@ -1166,7 +1172,7 @@ public final class DisplayManagerService extends SystemService {
+     }
+ 
+     private void requestDisplayStateInternal(int displayId, int state, float brightnessState,
+-            float sdrBrightnessState) {
++            float sdrBrightnessState, boolean balmudaBoost) {
+         if (state == Display.STATE_UNKNOWN) {
+             state = Display.STATE_ON;
+         }
+@@ -1199,6 +1205,7 @@ public final class DisplayManagerService extends SystemService {
+             mDisplayStates.setValueAt(index, state);
+             brightnessPair.brightness = brightnessState;
+             brightnessPair.sdrBrightness = sdrBrightnessState;
++            brightnessPair.balmudaBoost = balmudaBoost;
+             // TODO(b/297503094) Preventing disabled display from being turned on should happen
+             // elsewhere.
+             LogicalDisplay display = mLogicalDisplayMapper.getDisplayLocked(displayId);
+@@ -2900,6 +2907,11 @@ public final class DisplayManagerService extends SystemService {
+             // Only send a request for display state if display state has already been initialized.
+             if (state != Display.STATE_UNKNOWN) {
+                 final BrightnessPair brightnessPair = mDisplayBrightnesses.get(displayId);
++                if (brightnessPair.balmudaBoost && state == Display.STATE_ON) {
++                    return device.requestDisplayStateLocked(state, brightnessPair.brightness,
++                            brightnessPair.sdrBrightness, display.getDisplayOffloadSessionLocked(),
++                            true);
++                }
+                 return device.requestDisplayStateLocked(
+                         state,
+                         brightnessPair.brightness,
+@@ -4334,7 +4346,8 @@ public final class DisplayManagerService extends SystemService {
+                     state,
+                     brightnessState,
+                     brightnessPair.sdrBrightness,
+-                    display.getDisplayOffloadSessionLocked());
++                    display.getDisplayOffloadSessionLocked(),
++                    brightnessPair.balmudaBoost && state == Display.STATE_ON);
+             if (runnable == null) {
+                 Slog.w(TAG, "requestDisplayPower: Cannot set power state = " + state
+                         + " for the display with displayId=" + displayId + ","
+@@ -7205,6 +7218,7 @@ public final class DisplayManagerService extends SystemService {
+     private static class BrightnessPair {
+         public float brightness;
+         public float sdrBrightness;
++        public boolean balmudaBoost;
+ 
+         BrightnessPair(float brightness, float sdrBrightness) {
+             this.brightness = brightness;
+diff --git a/services/core/java/com/android/server/display/DisplayPowerController.java b/services/core/java/com/android/server/display/DisplayPowerController.java
+index c7a4fe3..b6e1f3d 100644
+--- a/services/core/java/com/android/server/display/DisplayPowerController.java
++++ b/services/core/java/com/android/server/display/DisplayPowerController.java
+@@ -250,6 +250,7 @@ final class DisplayPowerController implements AutomaticBrightnessController.Call
+     private final BrightnessTracker mBrightnessTracker;
+ 
+     // Tracker for brightness settings changes.
++    private BalmudaBacklightRange mBalmudaBacklightRange;
+     private final SettingsObserver mSettingsObserver;
+     // BALMUDA Phone: handler-owned preference for the default display.
+     private int mInstantScreenOffUserId = UserHandle.USER_CURRENT;
+@@ -1278,6 +1279,12 @@ final class DisplayPowerController implements AutomaticBrightnessController.Call
+ 
+     /** Setup resources that are accessed via the {@link #mHandler} thread */
+     private void setupHandlerThreadAfterStart() {
++        if (mDisplayId == Display.DEFAULT_DISPLAY && mContext.getResources().getInteger(
++                R.integer.config_balmudaBacklightLegacyQuantizer) != 0) {
++            mBalmudaBacklightRange = new BalmudaBacklightRange(
++                    mContext, mHandler, this::sendUpdatePowerState);
++            mBalmudaBacklightRange.start();
++        }
+         mContext.getContentResolver().registerContentObserver(
+                 Settings.Global.getUriFor(Settings.Global.Wearable.BEDTIME_MODE),
+                 false /*notifyForDescendants*/, mSettingsObserver, UserHandle.USER_ALL);
+@@ -1292,6 +1299,10 @@ final class DisplayPowerController implements AutomaticBrightnessController.Call
+ 
+     /** Clean up all resources that are accessed via the {@link #mHandler} thread. */
+     private void cleanupHandlerThreadAfterStop() {
++        if (mBalmudaBacklightRange != null) {
++            mBalmudaBacklightRange.stop();
++            mBalmudaBacklightRange = null;
++        }
+         clearDisplayBrightnessFollowers();
+         mDisplayPowerProximityStateController.cleanup();
+         mBrightnessRangeController.stop();
+@@ -1465,6 +1476,17 @@ final class DisplayPowerController implements AutomaticBrightnessController.Call
+                 displayBrightnessState, mPowerRequest,
+                 brightnessState, slowChange, /* displayState= */ state);
+         brightnessState = clampedState.getBrightness();
++        if (mBalmudaBacklightRange != null) {
++            mPowerState.setBalmudaBoostAllowed(mIsDisplayInternal && mBootCompleted
++                    && state == Display.STATE_ON
++                    && mPowerRequest.policy == DisplayPowerRequest.POLICY_BRIGHT
++                    && !mPowerRequest.lowPowerMode && !mBrightnessClamperController.isThrottled()
++                    && clampedState.getMaxBrightness() >= PowerManager.BRIGHTNESS_MAX
++                    && mBalmudaBacklightRange.isCool()
++                    && Settings.Secure.getIntForUser(mContext.getContentResolver(),
++                            Settings.Secure.BALMUDA_INCREASE_MAX_BRIGHTNESS, 0,
++                            UserHandle.USER_CURRENT) == 1);
++        }
+         slowChange = clampedState.isSlowChange();
+         // faster rate wins, at this point customAnimationRate == -1, strategy does not control
+         // customAnimationRate. Should be revisited if strategy start setting this value
+diff --git a/services/core/java/com/android/server/display/DisplayPowerState.java b/services/core/java/com/android/server/display/DisplayPowerState.java
+index 12afee2..c7a263d 100644
+--- a/services/core/java/com/android/server/display/DisplayPowerState.java
++++ b/services/core/java/com/android/server/display/DisplayPowerState.java
+@@ -68,6 +68,7 @@ final class DisplayPowerState {
+ 
+     private int mScreenState;
+     private float mScreenBrightness;
++    private boolean mBalmudaBoostAllowed;
+     private float mSdrScreenBrightness;
+     private boolean mScreenReady;
+     private boolean mScreenUpdatePending;
+@@ -349,6 +350,7 @@ final class DisplayPowerState {
+         pw.println("  mStopped=" + mStopped);
+         pw.println("  mScreenState=" + Display.stateToString(mScreenState));
+         pw.println("  mScreenBrightness=" + mScreenBrightness);
++        pw.println("  mBalmudaBoostAllowed=" + mBalmudaBoostAllowed);
+         pw.println("  mSdrScreenBrightness=" + mSdrScreenBrightness);
+         pw.println("  mScreenReady=" + mScreenReady);
+         pw.println("  mScreenUpdatePending=" + mScreenUpdatePending);
+@@ -401,6 +403,13 @@ final class DisplayPowerState {
+         }
+     }
+ 
++    void setBalmudaBoostAllowed(boolean allowed) {
++        if (mBalmudaBoostAllowed != allowed) {
++            mBalmudaBoostAllowed = allowed;
++            scheduleScreenUpdate();
++        }
++    }
++
+     private final Runnable mScreenUpdateRunnable = new Runnable() {
+         @Override
+         public void run() {
+@@ -411,7 +420,9 @@ final class DisplayPowerState {
+             float sdrBrightnessState = mScreenState != Display.STATE_OFF
+                     && mColorFadeLevel > 0f
+                             ? mSdrScreenBrightness : PowerManager.BRIGHTNESS_OFF_FLOAT;
+-            if (mPhotonicModulator.setState(mScreenState, brightnessState, sdrBrightnessState)) {
++            final boolean boost = mBalmudaBoostAllowed && mScreenState == Display.STATE_ON;
++            if (mPhotonicModulator.setState(
++                    mScreenState, brightnessState, sdrBrightnessState, boost)) {
+                 if (DEBUG) {
+                     Slog.d(TAG, "Screen ready");
+                 }
+@@ -457,6 +468,8 @@ final class DisplayPowerState {
+         private int mActualState = INITIAL_SCREEN_STATE;
+         private float mActualBacklight = INITIAL_BACKLIGHT_FLOAT;
+         private float mActualSdrBacklight = INITIAL_BACKLIGHT_FLOAT;
++        private boolean mPendingBalmudaBoost;
++        private boolean mActualBalmudaBoost;
+         private boolean mStateChangeInProgress;
+         private boolean mBacklightChangeInProgress;
+ 
+@@ -464,11 +477,13 @@ final class DisplayPowerState {
+             super("PhotonicModulator");
+         }
+ 
+-        public boolean setState(int state, float brightnessState, float sdrBrightnessState) {
++        public boolean setState(int state, float brightnessState, float sdrBrightnessState,
++                boolean boost) {
+             synchronized (mLock) {
+                 boolean stateChanged = state != mPendingState;
+                 boolean backlightChanged = brightnessState != mPendingBacklight
+-                        || sdrBrightnessState != mPendingSdrBacklight;
++                        || sdrBrightnessState != mPendingSdrBacklight
++                        || boost != mPendingBalmudaBoost;
+                 if (stateChanged || backlightChanged) {
+                     if (DEBUG) {
+                         Slog.d(TAG, "Requesting new screen state: state="
+@@ -478,6 +493,7 @@ final class DisplayPowerState {
+                     mPendingState = state;
+                     mPendingBacklight = brightnessState;
+                     mPendingSdrBacklight = sdrBrightnessState;
++                    mPendingBalmudaBoost = boost;
+                     boolean changeInProgress = mStateChangeInProgress || mBacklightChangeInProgress;
+                     mStateChangeInProgress = stateChanged || mStateChangeInProgress;
+                     mBacklightChangeInProgress = backlightChanged || mBacklightChangeInProgress;
+@@ -521,13 +537,16 @@ final class DisplayPowerState {
+                 final float brightnessState;
+                 final float sdrBrightnessState;
+                 final boolean backlightChanged;
++                final boolean boost;
+                 synchronized (mLock) {
+                     state = mPendingState;
+                     stateChanged = (state != mActualState);
+                     brightnessState = mPendingBacklight;
+                     sdrBrightnessState = mPendingSdrBacklight;
++                    boost = mPendingBalmudaBoost;
+                     backlightChanged = brightnessState != mActualBacklight
+-                            || sdrBrightnessState != mActualSdrBacklight;
++                            || sdrBrightnessState != mActualSdrBacklight
++                            || boost != mActualBalmudaBoost;
+                     if (!stateChanged) {
+                         // State changed applied, notify outer class.
+                         postScreenUpdateThreadSafe();
+@@ -553,6 +572,7 @@ final class DisplayPowerState {
+                     mActualState = state;
+                     mActualBacklight = brightnessState;
+                     mActualSdrBacklight = sdrBrightnessState;
++                    mActualBalmudaBoost = boost;
+                 }
+ 
+                 // Apply pending change.
+@@ -561,8 +581,13 @@ final class DisplayPowerState {
+                             + Display.stateToString(state) + ", backlight=" + brightnessState
+                             + ", sdrBacklight=" + sdrBrightnessState);
+                 }
+-                mBlanker.requestDisplayState(mDisplayId, state, brightnessState,
+-                        sdrBrightnessState);
++                if (boost) {
++                    mBlanker.requestDisplayState(mDisplayId, state, brightnessState,
++                            sdrBrightnessState, true);
++                } else {
++                    mBlanker.requestDisplayState(mDisplayId, state, brightnessState,
++                            sdrBrightnessState);
++                }
+             }
+         }
+     }
+diff --git a/services/core/java/com/android/server/display/LocalDisplayAdapter.java b/services/core/java/com/android/server/display/LocalDisplayAdapter.java
+index ae8e014..77005c5 100644
+--- a/services/core/java/com/android/server/display/LocalDisplayAdapter.java
++++ b/services/core/java/com/android/server/display/LocalDisplayAdapter.java
+@@ -246,6 +246,7 @@ final class LocalDisplayAdapter extends DisplayAdapter {
+         // This is only set in the runnable returned from requestDisplayStateLocked.
+         private float mBrightnessState = PowerManager.BRIGHTNESS_INVALID_FLOAT;
+         private float mSdrBrightnessState = PowerManager.BRIGHTNESS_INVALID_FLOAT;
++        private boolean mBalmudaBoostApplied;
+         private float mCurrentHdrSdrRatio = Float.NaN;
+         private int mDefaultModeId = INVALID_MODE_ID;
+         private int mSystemPreferredModeId = INVALID_MODE_ID;
+@@ -914,13 +915,27 @@ final class LocalDisplayAdapter extends DisplayAdapter {
+                 final float brightnessState,
+                 final float sdrBrightnessState,
+                 @Nullable DisplayOffloadSessionImpl displayOffloadSession) {
++            return requestDisplayStateLocked(state, brightnessState, sdrBrightnessState,
++                    displayOffloadSession, false);
++        }
++
++        @Override
++        public Runnable requestDisplayStateLocked(
++                final int state, final float brightnessState, final float sdrBrightnessState,
++                @Nullable DisplayOffloadSessionImpl displayOffloadSession, boolean balmudaBoost) {
++            final int quantizer = mIsFirstDisplay && mStaticDisplayInfo.isInternal && mPort == 129
++                    && (mBacklightAdapter.mUseSurfaceControlBrightness
++                        || mBacklightAdapter.mForceSurfaceControl)
++                    ? getContext().getResources().getInteger(R.integer.config_balmudaBacklightLegacyQuantizer) : 0;
++            final boolean boost = quantizer != 0 && balmudaBoost && state == Display.STATE_ON;
+ 
+             // Assume that the brightness is off if the display is being turned off.
+             assert state != Display.STATE_OFF
+                     || brightnessState == PowerManager.BRIGHTNESS_OFF_FLOAT;
+             final boolean stateChanged = (mState != state);
+             final boolean brightnessChanged = mBrightnessState != brightnessState
+-                    || mSdrBrightnessState != sdrBrightnessState;
++                    || mSdrBrightnessState != sdrBrightnessState
++                    || mBalmudaBoostApplied != boost;
+             if (stateChanged || brightnessChanged) {
+                 final long physicalDisplayId = mPhysicalDisplayId;
+                 final IBinder token = getDisplayTokenLocked();
+@@ -965,6 +980,7 @@ final class LocalDisplayAdapter extends DisplayAdapter {
+                             setDisplayBrightness(brightnessState, sdrBrightnessState);
+                             mBrightnessState = brightnessState;
+                             mSdrBrightnessState = sdrBrightnessState;
++                            mBalmudaBoostApplied = boost;
+                         }
+ 
+                         // Enter the final desired state, possibly suspended.
+@@ -1051,7 +1067,11 @@ final class LocalDisplayAdapter extends DisplayAdapter {
+                                 applyColorMatrixBasedDimming(brightnessState);
+                             }
+ 
+-                            mBacklightAdapter.setBacklight(sdrBacklight, sdrNits, backlight, nits);
++                            mBacklightAdapter.setBacklight(
++                                    BalmudaBacklightRange.encode(sdrBacklight, boost, quantizer),
++                                    sdrNits,
++                                    BalmudaBacklightRange.encode(backlight, boost, quantizer),
++                                    nits);
+                             Trace.traceCounter(Trace.TRACE_TAG_POWER,
+                                     "ScreenBrightness",
+                                     BrightnessSynchronizer.brightnessFloatToInt(brightnessState));

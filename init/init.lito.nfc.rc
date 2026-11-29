@@ -1,0 +1,12 @@
+# Stock Kyocera init.lito.nfc.rc with safe data permissions. The stock file ran
+# `mkdir /data/vendor 0777 nfc nfc`, which made the shared /data/vendor world-writable and owned by nfc
+# (it overrides the AOSP 0771 root root). /data/vendor is left to init.rc; the NFC dirs are 0770.
+on fs
+    chmod 0660 /dev/pn553
+    chown nfc nfc /dev/pn553
+    chmod 0660 /dev/pn553_2
+    chown nfc nfc /dev/pn553_2
+
+on post-fs-data
+    mkdir /data/vendor/nfc 0770 nfc nfc
+    mkdir /data/vendor/nfc/param 0770 nfc nfc

@@ -1,0 +1,13 @@
+android_app_import {
+    name: "A101BMTurnipDriver",
+    apk: "prebuilt/A101BMTurnipDriver.apk",
+    system_ext_specific: true,
+    default_dev_cert: true,
+    dex_preopt: {
+        enabled: false,
+    },
+    enabled: select(soong_config_variable("balmuda_turnip", "enabled"), {
+        true: true,
+        default: false,
+    }),
+}

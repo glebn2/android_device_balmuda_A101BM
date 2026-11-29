@@ -6,6 +6,21 @@ on boot
     write /config/usb_gadget/g1/idVendor 0x0482
     write /config/usb_gadget/g1/idProduct 0x0a74
 
+# Kyocera sensor extensions (ISensorsExt, IMotionDetectSensorExt, ... used by BalmudaParts gestures): the stock rc
+# starts vendor.sensors-hal-1-0 on init.svc.vendor.sensors-hal-2-1-multihal=running, but our multi-HAL service
+# is vendor.sensors-hal-multihal, so it never started on boot.
+on property:init.svc.vendor.sensors-hal-multihal=running
+    start vendor.sensors-hal-1-0
+
 # Power HAL (libperfmgr) waits for vendor.powerhal.init
 on property:sys.boot_completed=1
+    # Double tap to wake: the power HAL runs as root and writes the touch gesture node, which
+    # init.kc.touch.rc makes system:system 0644 on boot; root then needs dac_override, which SELinux
+    # forbids. Owner root, group system (the Kyocera touch HAL keeps group write). Done here, after Kyocera.
+    chown root system /sys/devices/platform/soc/984000.i2c/i2c-1/1-0041/kctp_gesture_mode
+    chmod 0664 /sys/devices/platform/soc/984000.i2c/i2c-1/1-0041/kctp_gesture_mode
+    # Same for the display easywake node: Kyocera sets system:system 0646 and the power HAL runs with
+    # gid system, so the group bits (r--) apply and the write needs dac_override (hundreds of denials under
+    # enforcing). 0666 adds group write and keeps the Kyocera "other" write; SELinux limits the writers.
+    chmod 0666 /sys/devices/virtual/kcdisp/kcdisp/easywake_mode
     setprop vendor.powerhal.init 1

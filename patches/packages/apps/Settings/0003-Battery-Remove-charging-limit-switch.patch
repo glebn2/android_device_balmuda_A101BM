@@ -1,0 +1,189 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: glebn2 <40612835+glebn2@users.noreply.github.com>
+Date: Sun, 25 Oct 2026 12:00:00 +0300
+Subject: [PATCH] Battery: Remove charging limit switch
+
+BALMUDA Phone charges to 4.20 V by default, like stock (Kyocera Battery Care
+mode 1). The switch selects mode 0, the full 4.38 V profile: more capacity,
+faster wear.
+---
+ res/values-ru/balmuda_gentle_charging.xml     |   8 ++
+ res/values/balmuda_gentle_charging.xml        |   9 ++
+ res/xml/power_usage_summary.xml               |   6 +
+ .../BalmudaGentleChargingController.java      | 119 ++++++++++++++++++
+ 4 files changed, 142 insertions(+)
+ create mode 100644 res/values-ru/balmuda_gentle_charging.xml
+ create mode 100644 res/values/balmuda_gentle_charging.xml
+ create mode 100644 src/com/android/settings/fuelgauge/BalmudaGentleChargingController.java
+
+diff --git a/res/values-ru/balmuda_gentle_charging.xml b/res/values-ru/balmuda_gentle_charging.xml
+new file mode 100644
+index 0000000..244d74e
+--- /dev/null
++++ b/res/values-ru/balmuda_gentle_charging.xml
+@@ -0,0 +1,8 @@
++<?xml version="1.0" encoding="utf-8"?>
++<resources>
++    <string name="balmuda_gentle_charging_title">Снять ограничение зарядки</string>
++    <string name="balmuda_gentle_charging_summary">Заряд до 4,38 В: больше ёмкость, но батарея изнашивается быстрее. Выключено: 4,20 В, как на стоке.</string>
++    <string name="balmuda_gentle_charging_pending">Драйвер сообщает о другом режиме зарядки.</string>
++    <string name="balmuda_gentle_charging_unavailable">Режим зарядки недоступен.</string>
++    <string name="balmuda_gentle_charging_error">Не удалось изменить режим зарядки.</string>
++</resources>
+diff --git a/res/values/balmuda_gentle_charging.xml b/res/values/balmuda_gentle_charging.xml
+new file mode 100644
+index 0000000..07039d3
+--- /dev/null
++++ b/res/values/balmuda_gentle_charging.xml
+@@ -0,0 +1,9 @@
++<?xml version="1.0" encoding="utf-8"?>
++<resources>
++    <bool name="config_balmuda_gentle_charging">false</bool>
++    <string name="balmuda_gentle_charging_title">Remove charging limit</string>
++    <string name="balmuda_gentle_charging_summary">Charges to 4.38 V: more capacity, faster battery wear. Off: 4.20 V, like stock.</string>
++    <string name="balmuda_gentle_charging_pending">The driver is reporting a different charging mode.</string>
++    <string name="balmuda_gentle_charging_unavailable">Charging mode unavailable.</string>
++    <string name="balmuda_gentle_charging_error">Could not change charging mode.</string>
++</resources>
+diff --git a/res/xml/power_usage_summary.xml b/res/xml/power_usage_summary.xml
+index 950ca2d..1b70de8 100644
+--- a/res/xml/power_usage_summary.xml
++++ b/res/xml/power_usage_summary.xml
+@@ -81,6 +81,12 @@
+             android:key="charging_control"
+             settings:requiresService="lineagehealth" />
+ 
++        <!-- BALMUDA Phone: use the stock Battery Care vote. -->
++        <SwitchPreferenceCompat
++            android:key="balmuda_gentle_charging"
++            android:title="@string/balmuda_gentle_charging_title"
++            android:persistent="false"
++            settings:controller="com.android.settings.fuelgauge.BalmudaGentleChargingController" />
+         <!-- Charging speed -->
+         <ListPreference
+             android:entries="@*lineageos.platform:array/charging_speed_entries"
+diff --git a/src/com/android/settings/fuelgauge/BalmudaGentleChargingController.java b/src/com/android/settings/fuelgauge/BalmudaGentleChargingController.java
+new file mode 100644
+index 0000000..f07223a
+--- /dev/null
++++ b/src/com/android/settings/fuelgauge/BalmudaGentleChargingController.java
+@@ -0,0 +1,119 @@
++/*
++ * SPDX-License-Identifier: Apache-2.0
++ */
++package com.android.settings.fuelgauge;
++
++import android.content.Context;
++import android.os.Handler;
++import android.os.Looper;
++import android.os.UserManager;
++import android.provider.Settings;
++import android.util.Log;
++import android.widget.Toast;
++
++import androidx.preference.Preference;
++import androidx.preference.PreferenceScreen;
++
++import com.android.settings.R;
++import com.android.settings.core.TogglePreferenceController;
++
++import java.io.BufferedReader;
++import java.io.FileReader;
++import java.io.FileWriter;
++import java.io.IOException;
++
++/**
++ * BALMUDA Phone: Settings for the existing Kyocera Battery Care voter.
++ * A101BM: platform neverallow forbids system_app from setting vendor properties, so the switch writes
++ * the labelled QG node directly and keeps the choice in Settings.Global; BalmudaParts replays it at boot.
++ * The stock chg_dnand daemon also saves the mode to DNAND, from where QG restores it on a cold boot.
++ */
++public final class BalmudaGentleChargingController extends TogglePreferenceController {
++    private static final String TAG = "BalmudaGentleCharging";
++    // 1 = limit removed (Battery Care mode 0, 4.38 V). Unset/0 = stock limit (mode 1, 4.20 V).
++    // Must match BalmudaParts GentleCharging.
++    private static final String SETTING = "balmuda_charge_limit_off";
++    private static final String MODE_FILE = "/sys/devices/platform/soc/c440000.qcom,spmi/"
++            + "spmi-0/spmi0-02/c440000.qcom,spmi:qcom,pm7250b@2:qpnp,qg/"
++            + "power_supply/bms/battery_care_mode";
++
++    private final Handler mHandler = new Handler(Looper.getMainLooper());
++    private Preference mPreference;
++    private final Runnable mRefresh = () -> {
++        if (mPreference != null) {
++            refreshSummary(mPreference);
++        }
++    };
++
++    public BalmudaGentleChargingController(Context context, String key) {
++        super(context, key);
++    }
++
++    @Override
++    public int getAvailabilityStatus() {
++        if (!mContext.getResources().getBoolean(R.bool.config_balmuda_gentle_charging)) {
++            return UNSUPPORTED_ON_DEVICE;
++        }
++        return mContext.getSystemService(UserManager.class).isAdminUser()
++                ? AVAILABLE : DISABLED_FOR_USER;
++    }
++
++    @Override
++    public void displayPreference(PreferenceScreen screen) {
++        super.displayPreference(screen);
++        mPreference = screen.findPreference(getPreferenceKey());
++    }
++
++    @Override
++    public void updateState(Preference preference) {
++        super.updateState(preference);
++        refreshSummary(preference);
++    }
++
++    @Override
++    public boolean isChecked() {
++        return Settings.Global.getInt(mContext.getContentResolver(), SETTING, 0) == 1;
++    }
++
++    @Override
++    public boolean setChecked(boolean checked) {
++        if (getAvailabilityStatus() != AVAILABLE) {
++            return false;
++        }
++        try (FileWriter writer = new FileWriter(MODE_FILE)) {
++            writer.write(checked ? "0" : "1");
++        } catch (IOException | RuntimeException e) {
++            Log.w(TAG, "Battery Care mode write failed", e);
++            Toast.makeText(mContext, R.string.balmuda_gentle_charging_error,
++                    Toast.LENGTH_SHORT).show();
++            return false;
++        }
++        Settings.Global.putInt(mContext.getContentResolver(), SETTING, checked ? 1 : 0);
++        mHandler.removeCallbacks(mRefresh);
++        mHandler.postDelayed(mRefresh, 200);
++        mHandler.postDelayed(mRefresh, 1000);
++        mHandler.postDelayed(mRefresh, 3000);
++        return true;
++    }
++
++    @Override
++    public int getSliceHighlightMenuRes() {
++        return R.string.menu_key_battery;
++    }
++
++    @Override
++    public CharSequence getSummary() {
++        try (BufferedReader reader = new BufferedReader(new FileReader(MODE_FILE))) {
++            final String line = reader.readLine();
++            final String mode = line == null ? "" : line.trim();
++            if ("0".equals(mode) || "1".equals(mode)) {
++                return mContext.getText(mode.equals(isChecked() ? "0" : "1")
++                        ? R.string.balmuda_gentle_charging_summary
++                        : R.string.balmuda_gentle_charging_pending);
++            }
++        } catch (IOException e) {
++            Log.d(TAG, "Battery Care mode read failed", e);
++        }
++        return mContext.getText(R.string.balmuda_gentle_charging_unavailable);
++    }
++}

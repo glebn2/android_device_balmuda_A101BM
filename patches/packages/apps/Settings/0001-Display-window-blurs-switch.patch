@@ -1,0 +1,110 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: glebn2 <40612835+glebn2@users.noreply.github.com>
+Date: Sun, 25 Oct 2026 12:00:00 +0300
+Subject: [PATCH] Display: window blurs switch
+
+The developer options screen has enable_blurs_on_windows, but no controller
+was bound to it, so the switch did nothing. Move the switch to Display >
+Appearance with a controller that stores Settings.Global.DISABLE_WINDOW_BLURS.
+It is shown only when SurfaceFlinger supports background blur.
+---
+ res/xml/development_settings.xml              |  4 --
+ res/xml/display_settings.xml                  |  5 +++
+ .../colorandmotion/ui/BlurSwitchPreference.kt |  3 +-
+ .../WindowBlursPreferenceController.java      | 42 +++++++++++++++++++
+ 4 files changed, 49 insertions(+), 5 deletions(-)
+ create mode 100644 src/com/android/settings/display/WindowBlursPreferenceController.java
+
+diff --git a/res/xml/development_settings.xml b/res/xml/development_settings.xml
+index a04c5c7..9867b26 100644
+--- a/res/xml/development_settings.xml
++++ b/res/xml/development_settings.xml
+@@ -505,10 +505,6 @@
+             android:title="@string/hwui_force_dark_title"
+             android:summary="@string/hwui_force_dark_summary" />
+ 
+-        <SwitchPreferenceCompat
+-            android:key="enable_blurs_on_windows"
+-            android:title="@string/window_blurs"/>
+-
+         <SwitchPreferenceCompat
+             android:key="force_msaa"
+             android:title="@string/force_msaa"
+diff --git a/res/xml/display_settings.xml b/res/xml/display_settings.xml
+index 65fddf3..3f66483 100644
+--- a/res/xml/display_settings.xml
++++ b/res/xml/display_settings.xml
+@@ -116,6 +116,11 @@
+             android:persistent="false"
+             android:title="@string/accessibility_text_reading_options_title"
+             settings:controller="com.android.settings.accessibility.TextReadingFragmentForDisplaySettingsController"/>
++
++        <SwitchPreferenceCompat
++            android:key="window_blurs"
++            android:title="@string/window_blurs"
++            settings:controller="com.android.settings.display.WindowBlursPreferenceController"/>
+     </PreferenceCategory>
+ 
+     <PreferenceCategory
+diff --git a/src/com/android/settings/accessibility/colorandmotion/ui/BlurSwitchPreference.kt b/src/com/android/settings/accessibility/colorandmotion/ui/BlurSwitchPreference.kt
+index e7dfec3..5524349 100644
+--- a/src/com/android/settings/accessibility/colorandmotion/ui/BlurSwitchPreference.kt
++++ b/src/com/android/settings/accessibility/colorandmotion/ui/BlurSwitchPreference.kt
+@@ -43,7 +43,8 @@ class BlurSwitchPreference :
+ 
+     override fun getAvailabilityStability() = PreconditionStability.STABLE_UNTIL_APK_UPDATE
+ 
+-    override fun isAvailable(context: Context) = CROSS_WINDOW_BLUR_SUPPORTED
++    // BALMUDA: the switch lives in Display > Appearance (WindowBlursPreferenceController).
++    override fun isAvailable(context: Context) = false
+ 
+     override fun getEnabledDescription(): String = "Battery saver must be turned off."
+ 
+diff --git a/src/com/android/settings/display/WindowBlursPreferenceController.java b/src/com/android/settings/display/WindowBlursPreferenceController.java
+new file mode 100644
+index 0000000..7c2bfc1
+--- /dev/null
++++ b/src/com/android/settings/display/WindowBlursPreferenceController.java
+@@ -0,0 +1,42 @@
++/* Copyright (C) 2026 The LineageOS Project
++ * SPDX-License-Identifier: Apache-2.0
++ */
++package com.android.settings.display;
++
++import android.content.Context;
++import android.os.SystemProperties;
++import android.provider.Settings;
++
++import com.android.settings.R;
++import com.android.settings.core.TogglePreferenceController;
++
++/** Display > Appearance switch for Settings.Global.DISABLE_WINDOW_BLURS. */
++public class WindowBlursPreferenceController extends TogglePreferenceController {
++    public WindowBlursPreferenceController(Context context, String key) {
++        super(context, key);
++    }
++
++    @Override
++    public int getAvailabilityStatus() {
++        return SystemProperties.getBoolean("ro.surface_flinger.supports_background_blur", false)
++                ? AVAILABLE : UNSUPPORTED_ON_DEVICE;
++    }
++
++    @Override
++    public boolean isChecked() {
++        // Show the saved preference, even when battery saving temporarily suppresses blur.
++        return Settings.Global.getInt(mContext.getContentResolver(),
++                Settings.Global.DISABLE_WINDOW_BLURS, 0) == 0;
++    }
++
++    @Override
++    public boolean setChecked(boolean isChecked) {
++        return Settings.Global.putInt(mContext.getContentResolver(),
++                Settings.Global.DISABLE_WINDOW_BLURS, isChecked ? 0 : 1);
++    }
++
++    @Override
++    public int getSliceHighlightMenuRes() {
++        return R.string.menu_key_display;
++    }
++}

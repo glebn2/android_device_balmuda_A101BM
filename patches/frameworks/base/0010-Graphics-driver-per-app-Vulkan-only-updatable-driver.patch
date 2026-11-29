@@ -1,0 +1,102 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: glebn2 <40612835+glebn2@users.noreply.github.com>
+Date: Sun, 25 Oct 2026 12:00:00 +0300
+Subject: [PATCH] Graphics driver: per-app Vulkan-only updatable driver
+
+Allow the updatable graphics driver (ro.gfx.driver.0) to be used for Vulkan
+only, per app from Developer options > Graphics Driver Preferences. BALMUDA
+Phone ships Turnip (Mesa) this way: OpenGL ES always stays on the stock
+Adreno driver, and apps not opted in use the stock Vulkan driver.
+---
+ core/java/android/os/GraphicsEnvironment.java | 14 ++++++++++++--
+ core/jni/android_os_GraphicsEnvironment.cpp   |  7 ++++---
+ 2 files changed, 16 insertions(+), 5 deletions(-)
+
+diff --git a/core/java/android/os/GraphicsEnvironment.java b/core/java/android/os/GraphicsEnvironment.java
+index 92f42b1..2c0db84 100644
+--- a/core/java/android/os/GraphicsEnvironment.java
++++ b/core/java/android/os/GraphicsEnvironment.java
+@@ -77,6 +77,7 @@ public class GraphicsEnvironment {
+ 
+     // System properties related to updatable graphics drivers.
+     private static final String PROPERTY_GFX_DRIVER_PRODUCTION = "ro.gfx.driver.0";
++    private static final String TURNIP_DRIVER_PACKAGE = "org.lineageos.turnip.a101bm";
+     private static final String PROPERTY_GFX_DRIVER_PRERELEASE = "ro.gfx.driver.1";
+     private static final String PROPERTY_GFX_DRIVER_BUILD_TIME = "ro.gfx.driver_build_time";
+     private static final String PROPERTY_SOC_ET = "ro.soc.et";
+@@ -936,6 +937,7 @@ public class GraphicsEnvironment {
+      */
+     private String chooseDriverInternal(Bundle coreSettings, ApplicationInfo ai) {
+         final String productionDriver = SystemProperties.get(PROPERTY_GFX_DRIVER_PRODUCTION);
++        final boolean productionIsTurnip = TURNIP_DRIVER_PACKAGE.equals(productionDriver);
+         final boolean hasProductionDriver = productionDriver != null && !productionDriver.isEmpty();
+ 
+         final String prereleaseDriver = SystemProperties.get(PROPERTY_GFX_DRIVER_PRERELEASE);
+@@ -973,6 +975,9 @@ public class GraphicsEnvironment {
+                 Log.v(TAG, "The updatable driver is turned off on this device.");
+                 return null;
+             case UPDATABLE_DRIVER_GLOBAL_OPT_IN_PRODUCTION_DRIVER:
++                if (productionIsTurnip) {
++                    break;
++                }
+                 Log.v(TAG, "All apps opt in to use updatable production driver.");
+                 return hasProductionDriver ? productionDriver : null;
+             case UPDATABLE_DRIVER_GLOBAL_OPT_IN_PRERELEASE_DRIVER:
+@@ -1008,6 +1013,9 @@ public class GraphicsEnvironment {
+                 getGlobalSettingsString(null, coreSettings,
+                                         Settings.Global.UPDATABLE_DRIVER_PRODUCTION_OPT_IN_APPS)
+                         .contains(appPackageName);
++        if (productionIsTurnip) {
++            return isOptIn ? productionDriver : null;
++        }
+         final List<String> allowlist =
+                 getGlobalSettingsString(null, coreSettings,
+                                         Settings.Global.UPDATABLE_DRIVER_PRODUCTION_ALLOWLIST);
+@@ -1081,7 +1089,8 @@ public class GraphicsEnvironment {
+         final String sphalLibraries = getSphalLibraries(context, driverPackageName);
+         Log.v(TAG, "Updatable driver package search path: " + paths
+                 + ", required sphal libraries: " + sphalLibraries);
+-        setDriverPathAndSphalLibraries(paths, sphalLibraries);
++        setDriverPathAndSphalLibraries(paths, sphalLibraries,
++                TURNIP_DRIVER_PACKAGE.equals(driverPackageName));
+ 
+         if (driverAppInfo.metaData == null) {
+             throw new NullPointerException("apk's meta-data cannot be null");
+@@ -1140,7 +1149,8 @@ public class GraphicsEnvironment {
+     private static native void setLayerPaths(ClassLoader classLoader, String layerPaths);
+     private static native void setDebugLayers(String layers);
+     private static native void setDebugLayersGLES(String layers);
+-    private static native void setDriverPathAndSphalLibraries(String path, String sphalLibraries);
++    private static native void setDriverPathAndSphalLibraries(String path,
++            String sphalLibraries, boolean vulkanOnly);
+     private static native void setGpuStats(String driverPackageName, String driverVersionName,
+             long driverVersionCode, long driverBuildTime, String appPackageName, int vulkanVersion);
+     private static native void nativeSetAngleInfo(String path, boolean useNativeDriver,
+diff --git a/core/jni/android_os_GraphicsEnvironment.cpp b/core/jni/android_os_GraphicsEnvironment.cpp
+index 5ef3e2b..4e08da2 100644
+--- a/core/jni/android_os_GraphicsEnvironment.cpp
++++ b/core/jni/android_os_GraphicsEnvironment.cpp
+@@ -31,11 +31,12 @@ bool isDebuggable_native() {
+ }
+ 
+ void setDriverPathAndSphalLibraries_native(JNIEnv* env, jobject clazz, jstring path,
+-                                           jstring sphalLibraries) {
++                                           jstring sphalLibraries, jboolean vulkanOnly) {
+     ScopedUtfChars pathChars(env, path);
+     ScopedUtfChars sphalLibrariesChars(env, sphalLibraries);
+     android::GraphicsEnv::getInstance().setDriverPathAndSphalLibraries(pathChars.c_str(),
+-                                                                       sphalLibrariesChars.c_str());
++                                                                       sphalLibrariesChars.c_str(),
++                                                                       vulkanOnly == JNI_TRUE);
+ }
+ 
+ void setGpuStats_native(JNIEnv* env, jobject clazz, jstring driverPackageName,
+@@ -123,7 +124,7 @@ jstring nativeGetPersistGraphicsEgl_native(JNIEnv* env, jobject clazz) {
+ 
+ const JNINativeMethod g_methods[] = {
+         {"isDebuggable", "()Z", reinterpret_cast<void*>(isDebuggable_native)},
+-        {"setDriverPathAndSphalLibraries", "(Ljava/lang/String;Ljava/lang/String;)V",
++        {"setDriverPathAndSphalLibraries", "(Ljava/lang/String;Ljava/lang/String;Z)V",
+          reinterpret_cast<void*>(setDriverPathAndSphalLibraries_native)},
+         {"setGpuStats", "(Ljava/lang/String;Ljava/lang/String;JJLjava/lang/String;I)V",
+          reinterpret_cast<void*>(setGpuStats_native)},

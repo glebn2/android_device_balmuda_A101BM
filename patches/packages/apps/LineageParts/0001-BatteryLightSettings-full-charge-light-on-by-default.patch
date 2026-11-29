@@ -1,0 +1,24 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: glebn2 <40612835+glebn2@users.noreply.github.com>
+Date: Sun, 25 Oct 2026 12:00:00 +0300
+Subject: [PATCH] BatteryLightSettings: full charge light on by default
+
+Match the light service default: Turn off when fully charged is off
+unless the user enables it.
+---
+ .../lineageparts/notificationlight/BatteryLightSettings.java    | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/src/org/lineageos/lineageparts/notificationlight/BatteryLightSettings.java b/src/org/lineageos/lineageparts/notificationlight/BatteryLightSettings.java
+index 2aefdba..872ea49 100644
+--- a/src/org/lineageos/lineageparts/notificationlight/BatteryLightSettings.java
++++ b/src/org/lineageos/lineageparts/notificationlight/BatteryLightSettings.java
+@@ -52,7 +52,7 @@ public class BatteryLightSettings extends SettingsPreferenceFragment implements
+     private static final String BRIGHTNESS_ZEN_PREFERENCE = "battery_light_brightness_level_zen";
+ 
+     private static final boolean DEFAULT_LIGHT_ENABLED_PREF = true;
+-    private static final boolean DEFAULT_LIGHT_FULL_CHARGE_DISABLED_PREF = true;
++    private static final boolean DEFAULT_LIGHT_FULL_CHARGE_DISABLED_PREF = false;
+     private static final boolean DEFAULT_PULSE_ENABLED_PREF = true;
+ 
+     private ApplicationLightPreference mLowColorPref;

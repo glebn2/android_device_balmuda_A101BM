@@ -1,0 +1,44 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: glebn2 <40612835+glebn2@users.noreply.github.com>
+Date: Sun, 25 Oct 2026 12:00:00 +0300
+Subject: [PATCH] Graphics driver: per-app Vulkan-only updatable driver
+
+Allow the updatable graphics driver (ro.gfx.driver.0) to be used for Vulkan
+only, per app from Developer options > Graphics Driver Preferences. BALMUDA
+Phone ships Turnip (Mesa) this way: OpenGL ES always stays on the stock
+Adreno driver, and apps not opted in use the stock Vulkan driver.
+---
+ .../GraphicsDriverEnableForAllAppsPreferenceController.java | 6 +++++-
+ 1 file changed, 5 insertions(+), 1 deletion(-)
+
+diff --git a/src/com/android/settings/development/graphicsdriver/GraphicsDriverEnableForAllAppsPreferenceController.java b/src/com/android/settings/development/graphicsdriver/GraphicsDriverEnableForAllAppsPreferenceController.java
+index 5106a78..62e76fb 100644
+--- a/src/com/android/settings/development/graphicsdriver/GraphicsDriverEnableForAllAppsPreferenceController.java
++++ b/src/com/android/settings/development/graphicsdriver/GraphicsDriverEnableForAllAppsPreferenceController.java
+@@ -58,6 +58,7 @@ public class GraphicsDriverEnableForAllAppsPreferenceController extends BasePref
+     public static final int UPDATABLE_DRIVER_PRERELEASE_ALL_APPS = 2;
+     public static final int UPDATABLE_DRIVER_OFF = 3;
+     public static final String PROPERTY_GFX_DRIVER_PRODUCTION = "ro.gfx.driver.0";
++    private static final String TURNIP_DRIVER_PACKAGE = "org.lineageos.turnip.a101bm";
+     public static final String PROPERTY_GFX_DRIVER_PRERELEASE = "ro.gfx.driver.1";
+ 
+     private final Context mContext;
+@@ -125,7 +126,9 @@ public class GraphicsDriverEnableForAllAppsPreferenceController extends BasePref
+         final int currentChoice = Settings.Global.getInt(
+                 mContentResolver, Settings.Global.UPDATABLE_DRIVER_ALL_APPS,
+                 UPDATABLE_DRIVER_DEFAULT);
+-        if (currentChoice == UPDATABLE_DRIVER_PRODUCTION_ALL_APPS) {
++        if (currentChoice == UPDATABLE_DRIVER_PRODUCTION_ALL_APPS
++                && !TURNIP_DRIVER_PACKAGE.equals(SystemProperties.get(
++                        PROPERTY_GFX_DRIVER_PRODUCTION))) {
+             listPref.setValue(mPreferenceProductionDriver);
+             listPref.setSummary(mPreferenceProductionDriver);
+         } else if (currentChoice == UPDATABLE_DRIVER_PRERELEASE_ALL_APPS) {
+@@ -187,6 +190,7 @@ public class GraphicsDriverEnableForAllAppsPreferenceController extends BasePref
+                     R.string.graphics_driver_app_preference_prerelease_driver));
+         }
+         if (!TextUtils.isEmpty(productionDriverPackageName)
++                && (withSystem || !TURNIP_DRIVER_PACKAGE.equals(productionDriverPackageName))
+                 && hasDriverPackage(pm, productionDriverPackageName)) {
+             entryList.add(resources.getString(
+                     R.string.graphics_driver_app_preference_production_driver));

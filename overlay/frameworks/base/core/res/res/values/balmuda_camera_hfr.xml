@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- A101BM: Kyocera CamX batches high-speed requests only with a fixed fps range; a variable range
+         fails with EINVAL. Read by the camera2 framework patch that rewrites a high-speed [lo,hi] range
+         to [hi,hi] (range rewrite only). -->
+    <bool name="config_balmudaCameraHfrFixedBatch">true</bool>
+</resources>

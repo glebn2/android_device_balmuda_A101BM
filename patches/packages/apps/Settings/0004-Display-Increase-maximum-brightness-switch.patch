@@ -1,0 +1,106 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: glebn2 <40612835+glebn2@users.noreply.github.com>
+Date: Sun, 25 Oct 2026 12:00:00 +0300
+Subject: [PATCH] Display: Increase maximum brightness switch
+
+The BALMUDA Phone backlight is driven 1:1 up to 4095, while the panel is
+calibrated for 3350. By default the framework keeps the old 3350 ceiling;
+the switch in Display settings allows the full range (about +22 %), within
+the manufacturer's backlight current limit.
+---
+ .../balmuda_increase_max_brightness.xml       |  5 +++
+ .../balmuda_increase_max_brightness.xml       |  5 +++
+ res/xml/display_settings.xml                  |  8 ++++
+ .../BalmudaMaxBrightnessController.java       | 40 +++++++++++++++++++
+ 4 files changed, 58 insertions(+)
+ create mode 100644 res/values-ru/balmuda_increase_max_brightness.xml
+ create mode 100644 res/values/balmuda_increase_max_brightness.xml
+ create mode 100644 src/com/android/settings/display/BalmudaMaxBrightnessController.java
+
+diff --git a/res/values-ru/balmuda_increase_max_brightness.xml b/res/values-ru/balmuda_increase_max_brightness.xml
+new file mode 100644
+index 0000000..cae5ee0
+--- /dev/null
++++ b/res/values-ru/balmuda_increase_max_brightness.xml
+@@ -0,0 +1,5 @@
++<?xml version="1.0" encoding="utf-8"?>
++<resources>
++    <string name="balmuda_increase_max_brightness_title">Увеличить максимальную яркость</string>
++    <string name="balmuda_increase_max_brightness_summary">Повышает яркость в верхней части диапазона. Увеличивает расход батареи и может нагревать телефон.</string>
++</resources>
+diff --git a/res/values/balmuda_increase_max_brightness.xml b/res/values/balmuda_increase_max_brightness.xml
+new file mode 100644
+index 0000000..532485f
+--- /dev/null
++++ b/res/values/balmuda_increase_max_brightness.xml
+@@ -0,0 +1,5 @@
++<?xml version="1.0" encoding="utf-8"?>
++<resources>
++    <string name="balmuda_increase_max_brightness_title">Increase maximum brightness</string>
++    <string name="balmuda_increase_max_brightness_summary">Allows higher brightness near the top of the range. Uses more battery and may heat the phone.</string>
++</resources>
+diff --git a/res/xml/display_settings.xml b/res/xml/display_settings.xml
+index 24e314a..7dde0c5 100644
+--- a/res/xml/display_settings.xml
++++ b/res/xml/display_settings.xml
+@@ -42,6 +42,14 @@
+             settings:userRestriction="no_config_brightness"
+             settings:controller="com.android.settings.display.AutoBrightnessPreferenceController" />
+ 
++        <!-- BALMUDA Phone: optional backlight range above the standard ceiling. -->
++        <SwitchPreferenceCompat
++            android:key="balmuda_increase_max_brightness"
++            android:title="@string/balmuda_increase_max_brightness_title"
++            android:summary="@string/balmuda_increase_max_brightness_summary"
++            android:persistent="false"
++            settings:controller="com.android.settings.display.BalmudaMaxBrightnessController"/>
++
+         <com.android.settingslib.PrimarySwitchPreference
+             android:fragment="com.android.settings.display.HdrBrightnessSettings"
+             android:key="hdr_preference"
+diff --git a/src/com/android/settings/display/BalmudaMaxBrightnessController.java b/src/com/android/settings/display/BalmudaMaxBrightnessController.java
+new file mode 100644
+index 0000000..516573a
+--- /dev/null
++++ b/src/com/android/settings/display/BalmudaMaxBrightnessController.java
+@@ -0,0 +1,40 @@
++/*
++ * SPDX-License-Identifier: Apache-2.0
++ */
++package com.android.settings.display;
++
++import android.content.Context;
++import android.provider.Settings;
++import com.android.settings.R;
++import com.android.settings.core.TogglePreferenceController;
++
++public final class BalmudaMaxBrightnessController extends TogglePreferenceController {
++    public BalmudaMaxBrightnessController(Context context, String key) {
++        super(context, key);
++    }
++
++    @Override
++    public int getAvailabilityStatus() {
++        return mContext.getResources().getInteger(
++                com.android.internal.R.integer.config_balmudaBacklightLegacyQuantizer) != 0
++                ? AVAILABLE : UNSUPPORTED_ON_DEVICE;
++    }
++
++    @Override
++    public boolean isChecked() {
++        return Settings.Secure.getInt(mContext.getContentResolver(),
++                Settings.Secure.BALMUDA_INCREASE_MAX_BRIGHTNESS, 0) == 1;
++    }
++
++    @Override
++    public boolean setChecked(boolean enabled) {
++        return getAvailabilityStatus() == AVAILABLE
++                && Settings.Secure.putInt(mContext.getContentResolver(),
++                        Settings.Secure.BALMUDA_INCREASE_MAX_BRIGHTNESS, enabled ? 1 : 0);
++    }
++
++    @Override
++    public int getSliceHighlightMenuRes() {
++        return R.string.menu_key_display;
++    }
++}

@@ -62,7 +62,14 @@ camera_metadata_t* fixed(std::unordered_map<int, camera_metadata_t*>& cache, int
 
 int open(const hw_module_t*, const char* id, hw_device_t** device) {
     if (!loadStock()) return -ENODEV;
-    return gStock->common.methods->open(&gStock->common, id, device);
+    if (device) *device = nullptr;
+    int ret = gStock->common.methods->open(&gStock->common, id, device);
+    // Stock open maps CamX statuses above 26 (EDisabled, ECancelledRequest) to 0 without a device (0057).
+    if (ret == 0 && (!device || !*device)) {
+        ALOGE("stock open(%s) returned 0 without a device", id ? id : "?");
+        return -ENODEV;
+    }
+    return ret;
 }
 
 int getNumberOfCameras() {

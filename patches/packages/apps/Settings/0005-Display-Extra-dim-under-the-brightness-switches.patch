@@ -1,0 +1,32 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: glebn2 <40612835+glebn2@users.noreply.github.com>
+Date: Sun, 25 Oct 2026 12:00:00 +0300
+Subject: [PATCH] Display: Extra dim under the brightness switches
+
+Show the Accessibility Extra dim switch in Display settings too, right under
+Increase maximum brightness. Same setting and controller, so both places
+stay in sync.
+---
+ res/xml/display_settings.xml | 9 +++++++++
+ 1 file changed, 9 insertions(+)
+
+diff --git a/res/xml/display_settings.xml b/res/xml/display_settings.xml
+index 7dde0c5..43b736d 100644
+--- a/res/xml/display_settings.xml
++++ b/res/xml/display_settings.xml
+@@ -50,6 +50,15 @@
+             android:persistent="false"
+             settings:controller="com.android.settings.display.BalmudaMaxBrightnessController"/>
+ 
++        <!-- BALMUDA Phone: Accessibility "Extra dim" next to the brightness options (same setting). -->
++        <com.android.settingslib.PrimarySwitchPreference
++            android:fragment="com.android.settings.accessibility.ToggleReduceBrightColorsPreferenceFragment"
++            android:key="balmuda_reduce_bright_colors"
++            android:persistent="false"
++            android:title="@string/reduce_bright_colors_preference_title"
++            settings:searchable="false"
++            settings:controller="com.android.settings.accessibility.ReduceBrightColorsPreferenceController"/>
++
+         <com.android.settingslib.PrimarySwitchPreference
+             android:fragment="com.android.settings.display.HdrBrightnessSettings"
+             android:key="hdr_preference"

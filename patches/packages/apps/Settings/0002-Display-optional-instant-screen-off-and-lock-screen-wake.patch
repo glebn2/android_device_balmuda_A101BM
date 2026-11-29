@@ -1,0 +1,146 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: glebn2 <40612835+glebn2@users.noreply.github.com>
+Date: Sun, 25 Oct 2026 12:00:00 +0300
+Subject: [PATCH] Display: optional instant screen off and lock screen wake
+
+Two switches in Display settings, both off by default: turn the screen off
+without the fade-out, and show the lock screen on wake without the reveal
+animation and scrim fades.
+---
+ .../balmuda_instant_lockscreen_wake.xml       |  5 +++
+ res/values-ru/balmuda_instant_screen_off.xml  |  5 +++
+ .../balmuda_instant_lockscreen_wake.xml       |  5 +++
+ res/values/balmuda_instant_screen_off.xml     |  5 +++
+ res/xml/display_settings.xml                  | 16 ++++++++
+ .../BalmudaScreenTransitionController.java    | 40 +++++++++++++++++++
+ 6 files changed, 76 insertions(+)
+ create mode 100644 res/values-ru/balmuda_instant_lockscreen_wake.xml
+ create mode 100644 res/values-ru/balmuda_instant_screen_off.xml
+ create mode 100644 res/values/balmuda_instant_lockscreen_wake.xml
+ create mode 100644 res/values/balmuda_instant_screen_off.xml
+ create mode 100644 src/com/android/settings/display/BalmudaScreenTransitionController.java
+
+diff --git a/res/values-ru/balmuda_instant_lockscreen_wake.xml b/res/values-ru/balmuda_instant_lockscreen_wake.xml
+new file mode 100644
+index 0000000..fabdfb4
+--- /dev/null
++++ b/res/values-ru/balmuda_instant_lockscreen_wake.xml
+@@ -0,0 +1,5 @@
++<?xml version="1.0" encoding="utf-8"?>
++<resources>
++    <string name="balmuda_instant_lockscreen_wake_title">Мгновенное включение экрана блокировки</string>
++    <string name="balmuda_instant_lockscreen_wake_summary">Показывать экран блокировки без анимации пробуждения</string>
++</resources>
+diff --git a/res/values-ru/balmuda_instant_screen_off.xml b/res/values-ru/balmuda_instant_screen_off.xml
+new file mode 100644
+index 0000000..8a2fb47
+--- /dev/null
++++ b/res/values-ru/balmuda_instant_screen_off.xml
+@@ -0,0 +1,5 @@
++<?xml version="1.0" encoding="utf-8"?>
++<resources>
++    <string name="balmuda_instant_screen_off_title">Мгновенное выключение экрана</string>
++    <string name="balmuda_instant_screen_off_summary">Отключать экран без плавного затухания</string>
++</resources>
+diff --git a/res/values/balmuda_instant_lockscreen_wake.xml b/res/values/balmuda_instant_lockscreen_wake.xml
+new file mode 100644
+index 0000000..d8acfc4
+--- /dev/null
++++ b/res/values/balmuda_instant_lockscreen_wake.xml
+@@ -0,0 +1,5 @@
++<?xml version="1.0" encoding="utf-8"?>
++<resources>
++    <string name="balmuda_instant_lockscreen_wake_title">Instant lock screen wake</string>
++    <string name="balmuda_instant_lockscreen_wake_summary">Show the lock screen without the wake animation</string>
++</resources>
+diff --git a/res/values/balmuda_instant_screen_off.xml b/res/values/balmuda_instant_screen_off.xml
+new file mode 100644
+index 0000000..554bf00
+--- /dev/null
++++ b/res/values/balmuda_instant_screen_off.xml
+@@ -0,0 +1,5 @@
++<?xml version="1.0" encoding="utf-8"?>
++<resources>
++    <string name="balmuda_instant_screen_off_title">Instant screen off</string>
++    <string name="balmuda_instant_screen_off_summary">Skip the screen-off fade when the display goes to sleep</string>
++</resources>
+diff --git a/res/xml/display_settings.xml b/res/xml/display_settings.xml
+index 3f66483..24e314a 100644
+--- a/res/xml/display_settings.xml
++++ b/res/xml/display_settings.xml
+@@ -64,6 +64,14 @@
+             settings:keywords="@string/keywords_ambient_display_screen"
+             settings:controller="com.android.settings.security.screenlock.LockScreenPreferenceController"/>
+ 
++        <!-- BALMUDA Phone: optional display transition. -->
++        <SwitchPreferenceCompat
++            android:key="balmuda_instant_lockscreen_wake"
++            android:title="@string/balmuda_instant_lockscreen_wake_title"
++            android:summary="@string/balmuda_instant_lockscreen_wake_summary"
++            android:persistent="false"
++            settings:controller="com.android.settings.display.BalmudaScreenTransitionController"/>
++
+         <com.android.settingslib.PrimarySwitchPreference
+             android:key="ambient_display_always_on_screen"
+             android:title="@string/doze_always_on_title2"
+@@ -94,6 +102,14 @@
+             android:summary="@string/summary_placeholder"
+             android:fragment="com.android.settings.display.ScreenTimeoutSettings"
+             settings:controller="com.android.settings.display.ScreenTimeoutPreferenceController"/>
++
++        <!-- BALMUDA Phone: optional display transition. -->
++        <SwitchPreferenceCompat
++            android:key="balmuda_instant_screen_off"
++            android:title="@string/balmuda_instant_screen_off_title"
++            android:summary="@string/balmuda_instant_screen_off_summary"
++            android:persistent="false"
++            settings:controller="com.android.settings.display.BalmudaScreenTransitionController"/>
+     </PreferenceCategory>
+ 
+     <PreferenceCategory
+diff --git a/src/com/android/settings/display/BalmudaScreenTransitionController.java b/src/com/android/settings/display/BalmudaScreenTransitionController.java
+new file mode 100644
+index 0000000..8eb4b73
+--- /dev/null
++++ b/src/com/android/settings/display/BalmudaScreenTransitionController.java
+@@ -0,0 +1,40 @@
++/*
++ * SPDX-License-Identifier: Apache-2.0
++ */
++package com.android.settings.display;
++
++import android.content.Context;
++import android.provider.Settings;
++
++import com.android.settings.R;
++import com.android.settings.core.TogglePreferenceController;
++
++/** BALMUDA Phone: store each display transition preference in Secure settings. */
++public final class BalmudaScreenTransitionController extends TogglePreferenceController {
++    private final String mSetting;
++
++    public BalmudaScreenTransitionController(Context context, String key) {
++        super(context, key);
++        mSetting = key;
++    }
++
++    @Override
++    public int getAvailabilityStatus() {
++        return AVAILABLE;
++    }
++
++    @Override
++    public boolean isChecked() {
++        return Settings.Secure.getInt(mContext.getContentResolver(), mSetting, 0) == 1;
++    }
++
++    @Override
++    public boolean setChecked(boolean checked) {
++        return Settings.Secure.putInt(mContext.getContentResolver(), mSetting, checked ? 1 : 0);
++    }
++
++    @Override
++    public int getSliceHighlightMenuRes() {
++        return R.string.menu_key_display;
++    }
++}

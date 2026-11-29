@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- A101BM: paired with the 4095/4095 Ilitek DTBO (bca02281, 0050). 1 = separate fmul+fadd quantizer:
+         libsdmcore DisplayBuiltIn::SetPanelBrightness compiles to fmul, fadd, fcvtzs (checked 23.11). -->
+    <integer name="config_balmudaBacklightLegacyQuantizer">1</integer>
+</resources>

@@ -1,0 +1,49 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: glebn2 <40612835+glebn2@users.noreply.github.com>
+Date: Sun, 25 Oct 2026 12:00:00 +0300
+Subject: [PATCH] Glimpse: open com.android.camera.action.REVIEW
+
+GCam based camera apps open the last shot with com.android.camera.action.REVIEW
+and check resolveActivity() first. Glimpse did not declare the action, so a
+tap on the thumbnail did nothing, and did not handle it in IntentsViewModel
+(black screen). Handle it like android.provider.action.REVIEW, and make
+Glimpse force-queryable so apps can see it with any GApps overlay.
+---
+ app/src/main/AndroidManifest.xml                               | 2 ++
+ .../java/org/lineageos/glimpse/viewmodels/IntentsViewModel.kt  | 3 ++-
+ 2 files changed, 4 insertions(+), 1 deletion(-)
+
+diff --git a/app/src/main/AndroidManifest.xml b/app/src/main/AndroidManifest.xml
+index ba3fd18..66b816e 100644
+--- a/app/src/main/AndroidManifest.xml
++++ b/app/src/main/AndroidManifest.xml
+@@ -23,6 +23,7 @@
+         android:name=".GlimpseApplication"
+         android:appCategory="image"
+         android:enableOnBackInvokedCallback="true"
++        android:forceQueryable="true"
+         android:icon="@mipmap/ic_launcher"
+         android:label="@string/app_name"
+         android:largeHeap="true"
+@@ -54,6 +55,7 @@
+             <intent-filter>
+                 <action android:name="android.intent.action.VIEW" />
+                 <action android:name="android.provider.action.REVIEW" />
++                <action android:name="com.android.camera.action.REVIEW" />
+                 <action android:name="android.provider.action.REVIEW_SECURE" />
+ 
+                 <category android:name="android.intent.category.DEFAULT" />
+diff --git a/app/src/main/java/org/lineageos/glimpse/viewmodels/IntentsViewModel.kt b/app/src/main/java/org/lineageos/glimpse/viewmodels/IntentsViewModel.kt
+index b529e14..093b977 100644
+--- a/app/src/main/java/org/lineageos/glimpse/viewmodels/IntentsViewModel.kt
++++ b/app/src/main/java/org/lineageos/glimpse/viewmodels/IntentsViewModel.kt
+@@ -178,7 +178,8 @@ class IntentsViewModel(application: Application) : GlimpseViewModel(application)
+ 
+                 Intent.ACTION_VIEW -> ParsedIntent.ViewIntent(mediaItems.filterIsInstance<Media>())
+ 
+-                MediaStore.ACTION_REVIEW -> ParsedIntent.ReviewIntent(
++                MediaStore.ACTION_REVIEW,
++                "com.android.camera.action.REVIEW" -> ParsedIntent.ReviewIntent(
+                     AlbumViewModel.AlbumRequest(
+                         intent.extras?.getSerializable(
+                             ViewActivity.EXTRA_ALBUM_TYPE, AlbumType::class

@@ -1,0 +1,44 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: glebn2 <40612835+glebn2@users.noreply.github.com>
+Date: Sun, 25 Oct 2026 12:00:00 +0300
+Subject: [PATCH] sepolicy: network_stack access to fs_bpf on a 4.19 kernel
+
+The stock 4.19 kernel of BALMUDA Phone cannot label bpffs objects per path
+(no genfscon, chcon fails with EOPNOTSUPP), so every pinned map is fs_bpf.
+Under enforcing the network stack got EACCES on its configuration map and
+crashed in TcpSocketTracker, which restarted system_server; tethering
+offload failed the same way. Give network_stack the access to fs_bpf it has
+to its own bpffs labels, with the matching neverallow exception.
+---
+ private/bpfloader.te     | 3 ++-
+ private/network_stack.te | 3 +++
+ 2 files changed, 5 insertions(+), 1 deletion(-)
+
+diff --git a/private/bpfloader.te b/private/bpfloader.te
+index af4920c..aa73cc4 100644
+--- a/private/bpfloader.te
++++ b/private/bpfloader.te
+@@ -54,7 +54,8 @@ neverallow { domain            } bpffs_type:file ~{ create getattr map open read
+ neverallow { domain -bpfloader } bpffs_type:file { create map rename setattr };
+ neverallow { domain -bpfloader } { bpffs_type -fs_bpf_dmabuf }:file { open };
+ neverallow { domain -bpfloader -dumpstate -system_server } bpffs_type:file { open };
+-neverallow { domain -bpfloader -gpuservice -lmkd -mediaprovider_app -netd -netutils_wrapper                -system_server                             } fs_bpf:file                { getattr read };
++# A101BM: kernel 4.19 without bpffs genfscon labels every pinned object fs_bpf (sepolicy_netstack_fs_bpf_419.py)
++neverallow { domain -bpfloader -gpuservice -lmkd -mediaprovider_app -netd -netutils_wrapper -network_stack -system_server                             } fs_bpf:file                { getattr read };
+ neverallow { domain -bpfloader                                                                             -system_server -traced_probes              } fs_bpf_cputimeinstate:file { getattr read write };
+ neverallow { domain -bpfloader -system_suspend                                                                                                        } fs_bpf_kernelwakelockduration:file { getattr read write };
+ neverallow { domain -bpfloader                                                                                                                        } fs_bpf_loader:file         { getattr read };
+diff --git a/private/network_stack.te b/private/network_stack.te
+index 4146519..f8c9470 100644
+--- a/private/network_stack.te
++++ b/private/network_stack.te
+@@ -83,6 +83,9 @@ allow network_stack network_stack_service:service_manager find;
+ # allow Tethering(network_stack process) to run/update/read the eBPF maps to offload tethering traffic by eBPF.
+ allow network_stack { fs_bpf_net_private fs_bpf_net_shared fs_bpf_netd_readonly fs_bpf_netd_shared fs_bpf_tethering }:dir search;
+ allow network_stack { fs_bpf_net_private fs_bpf_net_shared fs_bpf_netd_readonly fs_bpf_netd_shared fs_bpf_tethering }:file { getattr read write };
++# A101BM: kernel 4.19 without bpffs genfscon -> all pinned maps are fs_bpf (sepolicy_netstack_fs_bpf_419.py)
++allow network_stack fs_bpf:dir search;
++allow network_stack fs_bpf:file { getattr read write };
+ allow network_stack bpfloader:bpf prog_run;
+ allow network_stack self:bpf map_create;
+ allow network_stack { bpfloader netd network_stack system_server }:bpf { map_read map_write };

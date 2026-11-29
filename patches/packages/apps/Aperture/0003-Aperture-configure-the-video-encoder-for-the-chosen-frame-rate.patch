@@ -1,0 +1,40 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: glebn2 <40612835+glebn2@users.noreply.github.com>
+Date: Sun, 25 Oct 2026 12:00:00 +0300
+Subject: [PATCH] Aperture: configure the video encoder for the chosen frame
+ rate
+
+The video frame rate was only set as CONTROL_AE_TARGET_FPS_RANGE through
+Camera2 interop. CameraX configured the encoder for 30 fps, and at 120 fps
+the encoder held the camera buffers long enough to drop the file to ~74 fps.
+Pass the frame rate to CameraController.videoCaptureTargetFrameRate too.
+---
+ .../main/java/org/lineageos/aperture/CameraActivity.kt    | 8 ++++++++
+ 1 file changed, 8 insertions(+)
+
+diff --git a/app/src/main/java/org/lineageos/aperture/CameraActivity.kt b/app/src/main/java/org/lineageos/aperture/CameraActivity.kt
+index b643f44..5f10d09 100644
+--- a/app/src/main/java/org/lineageos/aperture/CameraActivity.kt
++++ b/app/src/main/java/org/lineageos/aperture/CameraActivity.kt
+@@ -24,6 +24,7 @@ import android.os.Looper
+ import android.os.Message
+ import android.provider.MediaStore
+ import android.util.Log
++import android.util.Range
+ import android.view.GestureDetector
+ import android.view.KeyEvent
+ import android.view.MotionEvent
+@@ -1585,6 +1586,13 @@ open class CameraActivity : AppCompatActivity(R.layout.activity_camera) {
+                         }
+                     }
+ 
++                // BALMUDA Phone: let CameraX configure the encoder for the chosen frame rate
++                // (it assumes 30 fps otherwise and drops frames at 120 fps)
++                viewModel.cameraController.videoCaptureTargetFrameRate =
++                    cameraConfiguration.videoFrameRate?.range?.let {
++                        Range(it.start, it.endInclusive)
++                    } ?: Range(0, 0) // CameraX: unspecified
++
+                 CameraController.VIDEO_CAPTURE
+             }
+ 

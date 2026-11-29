@@ -1,0 +1,68 @@
+# BALMUDA A101BM: hand-written rules for denials left after the stock Kyocera port (24.0-selinux1 boot).
+
+type dseks_block_device, dev_type;
+allow fsck { dseks_block_device logwork_block_device }:blk_file rw_file_perms;
+
+type sysfs_kc_eos, fs_type, sysfs_type;
+# chown/chmod from init.kc.sensor.sh (sensors_init_shell) and from init rc
+allow init sysfs_kc_eos:file { open setattr r_file_perms };
+
+# uevent listeners
+allow hal_sensors_default self:netlink_kobject_uevent_socket create_socket_perms_no_ioctl;
+allow usb_init self:netlink_kobject_uevent_socket create_socket_perms_no_ioctl;
+allow usb_init self:capability net_admin;
+dontaudit usb_init self:capability dac_read_search;
+
+# Power HAL (libperfmgr): touch gesture / easywake nodes for double tap to wake
+type sysfs_kc_gesture, fs_type, sysfs_type;
+allow { hal_power_default hal_touchscreen_default } sysfs_kc_gesture:file rw_file_perms;
+
+hal_client_domain(hal_secure_element_default, hal_nfc)
+set_prop(hal_camera_default, vendor_camera_prop)
+set_prop(vendor_init, vendor_mm_parser_prop)
+allow vendor_init vendor_rawdump_block_device:lnk_file setattr;
+
+allow kerrd { metadata_file mnt_user_file }:dir getattr;
+
+
+# 24.0-selinux2 boot
+type kc_sysprop_block_device, dev_type;
+allow fsck kc_sysprop_block_device:blk_file rw_file_perms;
+allow init sysfs_kc_eos:dir search;
+allow hal_power_default vendor_latency_device:chr_file { open write };
+# Kyocera scripts/daemons probing paths they do not need (df over every mount, cat of root-only files)
+dontaudit kc_usb_sh self:capability dac_read_search;
+dontaudit kerrd self:capability dac_read_search;
+dontaudit kerrd { linkerconfig_file mirror_data_file }:dir getattr;
+dontaudit kerrd bt_firmware_file:filesystem getattr;
+
+# 0032 narrowing: replacements for the stock grants dropped by DROP_STOCK_TARGETS
+allow sensors_init_shell sysfs_kc_eos:dir search;
+allow sensors_init_shell sysfs_kc_eos:file { getattr open read setattr };
+allow sensors_init_shell sysfs:dir { getattr open read search };
+allow sensors_init_shell sysfs:file { getattr open read setattr };
+allow sensors_init_shell iio_device:chr_file { getattr setattr };
+allow sensors_init_shell self:capability { chown fowner };
+# TODO: label the platform_subtype node and drop this generic read
+allow offchg_monitor sysfs:file { getattr open read };
+# TODO: label the sensor input enumeration and control leaves
+allow hal_sensors_default sysfs:dir { getattr open read search };
+allow hal_sensors_default sysfs:file { getattr open read write };
+allow hal_sensors_default mnt_vendor_file:dir search;
+allow hal_vibrator_default dnand_device:blk_file { getattr open read };
+allow hal_fingerprint_default self:netlink_kobject_uevent_socket setopt;
+allow hal_secure_element_default vendor_nfc_vendor_data_file:dir search;
+allow hal_secure_element_default vendor_nfc_vendor_data_file:file { getattr open read };
+allow hal_nfc_default vendor_secure_element_vendor_data_file:dir search;
+allow hal_nfc_default vendor_secure_element_vendor_data_file:file { getattr open read };
+
+# 24.0-selinux3 boot: the Kyocera camera HAL enumerates every property at start (~430 denials, harmless)
+dontaudit hal_camera_default property_type:file { getattr open map read };
+# init execs vendor daemons without AT_SECURE; the denial is the safe default, only the audit line is noise
+dontaudit init domain:process noatsecure;
+# USB gadget scripts as root touch configfs/sysfs nodes owned by other users; the gadget comes up without
+# it (adb verified under early enforcing, 22.11), so only the audit noise is silenced
+dontaudit { kc_usb_sh usb_init } self:capability dac_override;
+
+# init.kc.sensor.sh chmods iio nodes; fsetid only decides whether setgid is kept (none is set)
+dontaudit sensors_init_shell self:capability fsetid;

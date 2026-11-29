@@ -9,6 +9,7 @@ import android.content.Context;
 import android.os.PowerManager;
 import android.os.SystemClock;
 import android.util.Log;
+import android.view.Display;
 import android.view.KeyEvent;
 
 import com.android.internal.os.DeviceKeyHandler;
@@ -43,7 +44,9 @@ public class KeyHandler implements DeviceKeyHandler {
         if (now - mLastTap <= DOUBLE_TAP_MS) {
             mLastTap = 0;
             Log.d(TAG, "double tap: wake up");
-            mPowerManager.wakeUp(now, PowerManager.WAKE_REASON_GESTURE, "balmuda:double_tap");
+            // BALMUDA Phone: use the system proximity-on-wake setting.
+            mPowerManager.wakeUpWithProximityCheck(now, PowerManager.WAKE_REASON_GESTURE,
+                    "balmuda:double_tap", Display.DEFAULT_DISPLAY);
         } else {
             mLastTap = now;
         }

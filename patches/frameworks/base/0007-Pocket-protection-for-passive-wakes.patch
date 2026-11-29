@@ -1,0 +1,499 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: glebn2 <40612835+glebn2@users.noreply.github.com>
+Date: Sun, 25 Oct 2026 12:00:00 +0300
+Subject: [PATCH] Pocket protection for passive wakes
+
+A passive wake (the wake gesture sensor, BALMUDA double tap and shake to
+wake) requires an explicit FAR sample from the proximity sensor; no answer
+or NEAR drops the wake. The power button is never checked. The SystemUI doze
+pickup and the BALMUDA gestures use the same system setting.
+---
+ packages/SystemUI/Android.bp                  |   1 +
+ .../android/systemui/doze/DozeTriggers.java   | 133 +++++++++++++---
+ .../systemui/util/sensors/ProximityCheck.java |   9 +-
+ .../server/policy/WindowWakeUpPolicy.java     |   3 +-
+ .../server/power/PowerManagerService.java     | 150 ++++++++++--------
+ 5 files changed, 209 insertions(+), 87 deletions(-)
+
+diff --git a/packages/SystemUI/Android.bp b/packages/SystemUI/Android.bp
+index 9382f88..a7d9d65 100644
+--- a/packages/SystemUI/Android.bp
++++ b/packages/SystemUI/Android.bp
+@@ -441,6 +441,7 @@ java_defaults {
+     resource_dirs: [],
+     libs: [
+         "keepanno-annotations",
++        "org.lineageos.platform.internal",
+     ],
+     kotlincflags: [
+         "-Xjvm-default=all",
+diff --git a/packages/SystemUI/src/com/android/systemui/doze/DozeTriggers.java b/packages/SystemUI/src/com/android/systemui/doze/DozeTriggers.java
+index 40efc70..4c405c4 100644
+--- a/packages/SystemUI/src/com/android/systemui/doze/DozeTriggers.java
++++ b/packages/SystemUI/src/com/android/systemui/doze/DozeTriggers.java
+@@ -66,6 +66,8 @@ import java.util.function.Consumer;
+ 
+ import javax.inject.Inject;
+ 
++import lineageos.providers.LineageSettings;
++
+ /**
+  * Handles triggers for ambient state changes.
+  */
+@@ -109,6 +111,8 @@ public class DozeTriggers implements DozeMachine.Part {
+     private final UiEventLogger mUiEventLogger;
+ 
+     private long mNotificationPulseTime;
++    private int mPendingPocketChecks;
++    private boolean mCancellingPocketChecks;
+     private Runnable mAodInterruptRunnable;
+ 
+     /** see {@link #onProximityFar} prox for callback */
+@@ -241,6 +245,7 @@ public class DozeTriggers implements DozeMachine.Part {
+ 
+     @Override
+     public void destroy() {
++        cancelPocketChecks();
+         mDozeSensors.destroy();
+         mProxCheck.destroy();
+     }
+@@ -281,27 +286,94 @@ public class DozeTriggers implements DozeMachine.Part {
+         }
+     }
+ 
++    private boolean appliesPocketProtection(int reason) {
++        if (!mContext.getResources().getBoolean(
++                org.lineageos.platform.internal.R.bool.config_proximityCheckOnWake)) {
++            return false;
++        }
++        switch (reason) {
++            case DozeLog.PULSE_REASON_NOTIFICATION:
++            case DozeLog.PULSE_REASON_SENSOR_SIGMOTION:
++            case DozeLog.REASON_SENSOR_PICKUP:
++            case DozeLog.REASON_SENSOR_DOUBLE_TAP:
++            case DozeLog.REASON_SENSOR_TAP:
++            case DozeLog.PULSE_REASON_SENSOR_LONG_PRESS:
++            case DozeLog.REASON_SENSOR_WAKE_UP_PRESENCE:
++            case DozeLog.PULSE_REASON_SENSOR_WAKE_REACH:
++            case DozeLog.REASON_SENSOR_QUICK_PICKUP:
++                return true;
++            default:
++                return false;
++        }
++    }
++
++    private void cancelPocketChecks() {
++        if (mPendingPocketChecks == 0) {
++            return;
++        }
++        mCancellingPocketChecks = true;
++        try {
++            mProxCheck.run();
++        } finally {
++            mCancellingPocketChecks = false;
++        }
++    }
++
+     private void proximityCheckThenCall(Consumer<Boolean> callback,
+             boolean alreadyPerformedProxCheck,
+             int reason) {
+-        Boolean cachedProxNear = mDozeSensors.isProximityCurrentlyNear();
+-        if (alreadyPerformedProxCheck) {
+-            callback.accept(null);
+-        } else if (cachedProxNear != null) {
+-            callback.accept(cachedProxNear);
++        final boolean pocket = appliesPocketProtection(reason);
++        final int userId = mSelectedUserInteractor.getSelectedUserId();
++        final long timeout;
++        if (pocket) {
++            final boolean enabledByDefault = mContext.getResources().getBoolean(
++                    org.lineageos.platform.internal.R.bool
++                            .config_proximityCheckOnWakeEnabledByDefault);
++            if (LineageSettings.System.getIntForUser(mContext.getContentResolver(),
++                    LineageSettings.System.PROXIMITY_ON_WAKE, enabledByDefault ? 1 : 0,
++                    userId) != 1) {
++                callback.accept(false);
++                return;
++            }
++            timeout = mContext.getResources().getInteger(
++                    org.lineageos.platform.internal.R.integer.config_proximityCheckTimeout);
++            mPendingPocketChecks++;
+         } else {
+-            final long start = SystemClock.uptimeMillis();
+-            mProxCheck.check(PROXIMITY_TIMEOUT_DELAY_MS, near -> {
+-                final long end = SystemClock.uptimeMillis();
+-                mDozeLog.traceProximityResult(
+-                        near != null && near,
+-                        end - start,
+-                        reason);
+-                callback.accept(near);
+-                mWakeLock.release(TAG);
+-            });
+-            mWakeLock.acquire(TAG);
++            final Boolean cachedProxNear = mDozeSensors.isProximityCurrentlyNear();
++            if (alreadyPerformedProxCheck || cachedProxNear != null) {
++                callback.accept(alreadyPerformedProxCheck ? null : cachedProxNear);
++                return;
++            }
++            timeout = PROXIMITY_TIMEOUT_DELAY_MS;
+         }
++
++        // BALMUDA Phone: wait for an actual reading before an ambient wake or pulse.
++        final long start = SystemClock.uptimeMillis();
++        mWakeLock.acquire(TAG);
++        mProxCheck.check(timeout, near -> {
++            if (pocket) {
++                mPendingPocketChecks--;
++            }
++            try {
++                final long elapsed = SystemClock.uptimeMillis() - start;
++                final boolean blocked = mCancellingPocketChecks || (pocket
++                        && (!Boolean.FALSE.equals(near) || elapsed > timeout
++                            || mMachine.isUninitializedOrFinished()
++                            || mMachine.isExecutingTransition()
++                            || userId != mSelectedUserInteractor.getSelectedUserId()));
++                mDozeLog.traceProximityResult(Boolean.TRUE.equals(near), elapsed, reason);
++                if (pocket && blocked) {
++                    Log.d(TAG, "Pocket protection: dropped reason=" + reason + " near=" + near);
++                }
++                if (blocked) {
++                    callback.accept(true);
++                } else {
++                    callback.accept(near);
++                }
++            } finally {
++                mWakeLock.release(TAG);
++            }
++        });
+     }
+ 
+     @VisibleForTesting
+@@ -538,6 +610,7 @@ public class DozeTriggers implements DozeMachine.Part {
+     }
+ 
+     private void stopListeningToAllTriggers() {
++        cancelPocketChecks();
+         unregisterCallbacks();
+         mDozeSensors.setListening(false, false, false);
+         mDozeSensors.setProxListening(false);
+@@ -565,6 +638,24 @@ public class DozeTriggers implements DozeMachine.Part {
+     private void requestPulse(final int reason, boolean performedProxCheck,
+             Runnable onPulseSuppressedListener) {
+         Assert.isMainThread();
++        if (appliesPocketProtection(reason)) {
++            proximityCheckThenCall(near -> {
++                if (Boolean.TRUE.equals(near)) {
++                    mDozeLog.tracePulseDropped("Pocket protection");
++                    runIfNotNull(onPulseSuppressedListener);
++                } else {
++                    requestPulseAfterPocketCheck(reason, performedProxCheck,
++                            onPulseSuppressedListener, true);
++                }
++            }, false, reason);
++        } else {
++            requestPulseAfterPocketCheck(reason, performedProxCheck,
++                    onPulseSuppressedListener, false);
++        }
++    }
++
++    private void requestPulseAfterPocketCheck(int reason, boolean performedProxCheck,
++            Runnable onPulseSuppressedListener, boolean pocketCheckDone) {
+         mDozeHost.extendPulse(reason);
+ 
+         final DozeMachine.State dozeState = mMachine.getState();
+@@ -634,7 +725,7 @@ public class DozeTriggers implements DozeMachine.Part {
+         }
+ 
+         mDozeHost.setPulsePending(true);
+-        proximityCheckThenCall((isNear) -> {
++        final Consumer<Boolean> continuePulse = isNear -> {
+             if (isNear != null && isNear) {
+                 // in pocket, abort pulse
+                 mDozeLog.tracePulseDropped("requestPulse - inPocket");
+@@ -662,7 +753,13 @@ public class DozeTriggers implements DozeMachine.Part {
+ 
+                 mMachine.requestPulse(reason);
+             }
+-        }, !mDozeParameters.getProxCheckBeforePulse() || performedProxCheck, reason);
++        };
++        if (pocketCheckDone) {
++            continuePulse.accept(false);
++        } else {
++            proximityCheckThenCall(continuePulse,
++                    !mDozeParameters.getProxCheckBeforePulse() || performedProxCheck, reason);
++        }
+ 
+         // Logs request pulse reason on AOD screen.
+         Optional.ofNullable(DozingUpdateUiEvent.fromReason(reason))
+diff --git a/packages/SystemUI/src/com/android/systemui/util/sensors/ProximityCheck.java b/packages/SystemUI/src/com/android/systemui/util/sensors/ProximityCheck.java
+index 5b9a6c5..d16c7cd 100644
+--- a/packages/SystemUI/src/com/android/systemui/util/sensors/ProximityCheck.java
++++ b/packages/SystemUI/src/com/android/systemui/util/sensors/ProximityCheck.java
+@@ -36,6 +36,7 @@ public class ProximityCheck implements Runnable {
+     private List<Consumer<Boolean>> mCallbacks = new ArrayList<>();
+     private final ThresholdSensor.Listener mListener;
+     private final AtomicBoolean mRegistered = new AtomicBoolean();
++    private Runnable mCancelTimeout;
+ 
+     @Inject
+     public ProximityCheck(
+@@ -54,7 +55,6 @@ public class ProximityCheck implements Runnable {
+ 
+     @Override
+     public void run() {
+-        unregister();
+         onProximityEvent(null);
+     }
+ 
+@@ -68,8 +68,9 @@ public class ProximityCheck implements Runnable {
+         }
+         mCallbacks.add(callback);
+         if (!mRegistered.getAndSet(true)) {
++            // BALMUDA Phone: a completed check must not time out the next check.
++            mCancelTimeout = mDelayableExecutor.executeDelayed(this, timeoutMs);
+             mSensor.register(mListener);
+-            mDelayableExecutor.executeDelayed(this, timeoutMs);
+         }
+     }
+ 
+@@ -81,6 +82,10 @@ public class ProximityCheck implements Runnable {
+     }
+ 
+     private void unregister() {
++        if (mCancelTimeout != null) {
++            mCancelTimeout.run();
++            mCancelTimeout = null;
++        }
+         mSensor.unregister(mListener);
+         mRegistered.set(false);
+     }
+diff --git a/services/core/java/com/android/server/policy/WindowWakeUpPolicy.java b/services/core/java/com/android/server/policy/WindowWakeUpPolicy.java
+index 7ad17c7..632175d 100644
+--- a/services/core/java/com/android/server/policy/WindowWakeUpPolicy.java
++++ b/services/core/java/com/android/server/policy/WindowWakeUpPolicy.java
+@@ -199,7 +199,8 @@ class WindowWakeUpPolicy {
+      *      executed; {@code false} otherwise.
+      */
+     boolean wakeUpFromWakeGesture() {
+-        wakeUp(mClock.uptimeMillis(), WAKE_REASON_GESTURE, "GESTURE");
++        // BALMUDA Phone: the wake-gesture sensor is a passive input.
++        wakeUp(mClock.uptimeMillis(), WAKE_REASON_GESTURE, "GESTURE", true);
+         return true;
+     }
+ 
+diff --git a/services/core/java/com/android/server/power/PowerManagerService.java b/services/core/java/com/android/server/power/PowerManagerService.java
+index cac2b76..66d06ad 100644
+--- a/services/core/java/com/android/server/power/PowerManagerService.java
++++ b/services/core/java/com/android/server/power/PowerManagerService.java
+@@ -117,7 +117,6 @@ import android.provider.Settings;
+ import android.provider.Settings.SettingNotFoundException;
+ import android.service.dreams.DreamManagerInternal;
+ import android.sysprop.PowerProperties;
+-import android.telephony.TelephonyManager;
+ import android.util.ArrayMap;
+ import android.util.IntArray;
+ import android.util.KeyValueListParser;
+@@ -214,7 +213,6 @@ public final class PowerManagerService extends SystemService
+     private static final int MSG_FORCE_DISABLE_WAKELOCKS = 8;
+ 
+     // Message: Sent when waking up with proximity check.
+-    private static final int MSG_WAKE_UP = 9;
+ 
+     // Dirty bit: mWakeLocks changed
+     private static final int DIRTY_WAKE_LOCKS = 1 << 0;
+@@ -1298,7 +1296,8 @@ public final class PowerManagerService extends SystemService
+     private int mProximityTimeOut;
+     private SensorManager mSensorManager;
+     private Sensor mProximitySensor;
+-    private SensorEventListener mProximityListener;
++    @GuardedBy("mLock")
++    private ProximityWakeRequest mProximityWakeRequest;
+     private PowerManager.WakeLock mProximityWakeLock;
+ 
+     public PowerManagerService(Context context) {
+@@ -1579,7 +1578,12 @@ public final class PowerManagerService extends SystemService
+ 
+             // Initialize proximity sensor
+             mSensorManager = mContext.getSystemService(SensorManager.class);
+-            mProximitySensor = mSensorManager.getDefaultSensor(Sensor.TYPE_PROXIMITY);
++            if (mSensorManager != null) {
++                mProximitySensor = mSensorManager.getDefaultSensor(Sensor.TYPE_PROXIMITY, true);
++                if (mProximitySensor == null) {
++                    mProximitySensor = mSensorManager.getDefaultSensor(Sensor.TYPE_PROXIMITY);
++                }
++            }
+ 
+             mLowPowerStandbyController.systemReady();
+ 
+@@ -6147,10 +6151,6 @@ public final class PowerManagerService extends SystemService
+                     }
+                     setForceDisableWakelocksInternal(msg.arg1 == 1, groupIdsToActUpon);
+                     break;
+-                case MSG_WAKE_UP:
+-                    cleanupProximity();
+-                    ((Runnable) msg.obj).run();
+-                    break;
+             }
+ 
+             return true;
+@@ -6950,8 +6950,13 @@ public final class PowerManagerService extends SystemService
+                     Binder.restoreCallingIdentity(ident);
+                 }
+             };
+-            if (checkProximity) {
+-                runWithProximityCheck(r);
++            if (checkProximity && reason != PowerManager.WAKE_REASON_POWER_BUTTON) {
++                final long ident = Binder.clearCallingIdentity();
++                try {
++                    runWithProximityCheck(r);
++                } finally {
++                    Binder.restoreCallingIdentity(ident);
++                }
+             } else {
+                 r.run();
+             }
+@@ -8553,75 +8558,88 @@ public final class PowerManagerService extends SystemService
+         }
+     }
+ 
+-    private void cleanupProximity() {
+-        synchronized (mProximityWakeLock) {
+-            cleanupProximityLocked();
++    // BALMUDA Phone: a passive wake requires an explicit FAR sample.
++    private void runWithProximityCheck(Runnable wake) {
++        synchronized (mLock) {
++            if (!mProximityWakeSupported || !mProximityWakeEnabled) {
++                wake.run();
++                return;
++            }
++            if (mProximitySensor == null || mProximityWakeLock == null) {
++                Slog.d(TAG, "Pocket protection: proximity unavailable");
++                return;
++            }
++            if (mProximityWakeRequest != null) {
++                return;
++            }
++
++            final ProximityWakeRequest request = new ProximityWakeRequest(wake, mUserId);
++            mProximityWakeLock.acquire();
++            mProximityWakeRequest = request;
++            boolean registered = false;
++            try {
++                registered = mHandler.postDelayed(request, mProximityTimeOut)
++                        && mSensorManager.registerListener(request, mProximitySensor,
++                                SensorManager.SENSOR_DELAY_FASTEST, mHandler);
++            } catch (RuntimeException e) {
++                Slog.w(TAG, "Pocket protection: sensor registration failed", e);
++            } finally {
++                if (!registered) {
++                    request.finish(false, "registration failed");
++                }
++            }
+         }
+     }
+ 
+-    private void cleanupProximityLocked() {
+-        if (mProximityWakeLock.isHeld()) {
+-            mProximityWakeLock.release();
+-        }
+-        if (mProximityListener != null) {
+-            mSensorManager.unregisterListener(mProximityListener);
+-            mProximityListener = null;
++    private final class ProximityWakeRequest implements SensorEventListener, Runnable {
++        private final Runnable mWake;
++        private final int mRequestUserId;
++        private final long mDeadline;
++
++        ProximityWakeRequest(Runnable wake, int userId) {
++            mWake = wake;
++            mRequestUserId = userId;
++            mDeadline = mClock.uptimeMillis() + mProximityTimeOut;
+         }
+-    }
+ 
+-    private void runWithProximityCheck(final Runnable r) {
+-        if (mHandler.hasMessages(MSG_WAKE_UP)) {
+-            // A message is already queued
+-            return;
++        @Override
++        public void onSensorChanged(SensorEvent event) {
++            if (event.values.length == 0 || !Float.isFinite(event.values[0])) {
++                return;
++            }
++            final float distance = event.values[0];
++            final boolean far = distance >= PROXIMITY_NEAR_THRESHOLD
++                    || distance >= event.sensor.getMaximumRange();
++            finish(far, far ? "far" : "near");
+         }
+ 
+-        final TelephonyManager tm = mContext.getSystemService(TelephonyManager.class);
+-        final boolean hasIncomingCall = tm.getCallState() == TelephonyManager.CALL_STATE_RINGING;
++        @Override
++        public void onAccuracyChanged(Sensor sensor, int accuracy) {}
+ 
+-        if (mProximityWakeSupported && mProximityWakeEnabled
+-                && mProximitySensor != null && !hasIncomingCall) {
+-            final Message msg = mHandler.obtainMessage(MSG_WAKE_UP);
+-            msg.obj = r;
+-            mHandler.sendMessageDelayed(msg, mProximityTimeOut);
+-            runPostProximityCheck(r);
+-        } else {
+-            r.run();
++        @Override
++        public void run() {
++            finish(false, "timeout");
+         }
+-    }
+ 
+-    private void runPostProximityCheck(final Runnable r) {
+-        if (mSensorManager == null) {
+-            r.run();
+-            return;
+-        }
+-        synchronized (mProximityWakeLock) {
+-            mProximityWakeLock.acquire();
+-            mProximityListener = new SensorEventListener() {
+-                @Override
+-                public void onSensorChanged(SensorEvent event) {
+-                    cleanupProximityLocked();
+-                    if (!mHandler.hasMessages(MSG_WAKE_UP)) {
+-                        Slog.w(TAG, "Proximity sensor took too long, "
+-                                + "wake event already triggered!");
+-                        return;
+-                    }
+-                    mHandler.removeMessages(MSG_WAKE_UP);
+-                    final float distance = event.values[0];
+-                    if (distance >= PROXIMITY_NEAR_THRESHOLD ||
+-                            distance >= mProximitySensor.getMaximumRange()) {
+-                        r.run();
++        void finish(boolean far, String result) {
++            synchronized (mLock) {
++                if (mProximityWakeRequest != this) {
++                    return;
++                }
++                mProximityWakeRequest = null;
++                mHandler.removeCallbacks(this);
++                try {
++                    mSensorManager.unregisterListener(this);
++                    if (far && mRequestUserId == mUserId
++                            && mClock.uptimeMillis() <= mDeadline) {
++                        mWake.run();
+                     } else {
+-                        Slog.w(TAG, "Not waking up. Proximity sensor is blocked.");
++                        Slog.d(TAG, "Pocket protection: dropped passive wake (" + result + ")");
+                     }
++                } finally {
++                    mProximityWakeLock.release();
+                 }
+-
+-                @Override
+-                public void onAccuracyChanged(Sensor sensor, int accuracy) {
+-                    // Do nothing
+-                }
+-            };
+-            mSensorManager.registerListener(mProximityListener,
+-                   mProximitySensor, SensorManager.SENSOR_DELAY_FASTEST);
++            }
+         }
+     }
+ }

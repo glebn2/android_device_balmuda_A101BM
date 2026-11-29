@@ -1,0 +1,7 @@
+# Set by the Kyocera camera provider at start
+vendor.camera.camerasvr.started   u:object_r:vendor_camera_prop:s0 exact bool
+# Also set by the Kyocera camera HAL when a camera opens (denied as vendor_default_prop under enforcing)
+vendor.camera.camerasvr.num       u:object_r:vendor_camera_prop:s0 exact string
+vendor.camera.skip.recovery       u:object_r:vendor_camera_prop:s0 exact string
+vendor.camera.ctsVerifer.cameraVideo u:object_r:vendor_camera_prop:s0 exact string
+
